@@ -161,7 +161,7 @@ export default function Dashboard() {
 
   const loadDashboard = useCallback(async () => {
     try {
-      const response = await fetch("/api/dashboard");
+      const response = await fetch(`/api/dashboard?fresh=${Date.now()}`, { cache: "no-store" });
       const data = await response.json() as { tasks?: Task[]; logs?: DayLog[]; channels?: Channel[]; error?: string };
       if (!response.ok) throw new Error(data.error || "Unable to load your workspace");
       setTasks(data.tasks || []);
@@ -185,17 +185,18 @@ export default function Dashboard() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const request = useCallback(async (payload: Record<string, unknown>, success: string) => {
+  const request = useCallback(async (payload: Record<string, unknown>, success: string, refresh = true) => {
     setSaving(true);
     try {
       const response = await fetch("/api/dashboard", {
         method: "POST",
+        cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
       const data = await response.json() as { error?: string };
       if (!response.ok) throw new Error(data.error || "Unable to save your change");
-      await loadDashboard();
+      if (refresh) await loadDashboard();
       setToast(success);
       return true;
     } catch (error) {
@@ -298,8 +299,11 @@ export default function Dashboard() {
 
   async function deleteTask() {
     if (!taskDraft?.id || !window.confirm("Delete this task permanently?")) return;
-    const ok = await request({ action: "delete_task", id: taskDraft.id }, "Task deleted.");
-    if (ok) setTaskDraft(null);
+    const deletedId = taskDraft.id;
+    setTaskDraft(null);
+    setTasks((current) => current.filter((task) => task.id !== deletedId));
+    const ok = await request({ action: "delete_task", id: deletedId }, "Task deleted.", false);
+    if (!ok) await loadDashboard();
   }
 
   const taskCallbacks = {
@@ -397,7 +401,7 @@ export default function Dashboard() {
         </section>}
       </section>
 
-      {taskDraft && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setTaskDraft(null); }}><form className="modal" onSubmit={saveTask}><div className="modal-header"><div><span className="eyebrow">{taskDraft.id ? "EDIT TASK" : "NEW TASK"}</span><h2>{taskDraft.id ? "Refine the details" : "What needs doing?"}</h2></div><button type="button" onClick={() => setTaskDraft(null)} aria-label="Close">×</button></div><label>Task name<input autoFocus required value={taskDraft.title} onChange={(event) => setTaskDraft({ ...taskDraft, title: event.target.value })} placeholder="e.g. Publish customer story carousel" /></label><label>Notes<textarea value={taskDraft.notes} onChange={(event) => setTaskDraft({ ...taskDraft, notes: event.target.value })} placeholder="Context, links, or a clear definition of done" /></label><div className="field-grid"><label>Scheduled day<input type="date" value={taskDraft.scheduledDate} onChange={(event) => setTaskDraft({ ...taskDraft, scheduledDate: event.target.value })} /><small>Leave blank for brain dump</small></label><label>Estimated minutes<input type="number" min="1" max="1440" value={taskDraft.estimateMinutes} onChange={(event) => setTaskDraft({ ...taskDraft, estimateMinutes: Number(event.target.value) })} /></label></div><div className="field-grid"><label>KPI link<select value={taskDraft.kpiCode} onChange={(event) => setTaskDraft({ ...taskDraft, kpiCode: event.target.value })}><option value="">No KPI</option>{KPI_DEFS.map((kpi) => <option key={kpi.code} value={kpi.code}>{kpi.code} · {kpi.label}</option>)}</select></label><label>KPI units<input type="number" min="1" max="100" disabled={!taskDraft.kpiCode} value={taskDraft.kpiUnits} onChange={(event) => setTaskDraft({ ...taskDraft, kpiUnits: Number(event.target.value) })} /></label></div><div className="modal-actions">{taskDraft.id && <button type="button" className="danger-link" onClick={() => void deleteTask()}>Delete task</button>}<button type="button" className="ghost-button" onClick={() => setTaskDraft(null)}>Cancel</button><button className="primary" disabled={saving}>{saving ? "Saving…" : "Save task"}</button></div></form></div>}
+      {taskDraft && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setTaskDraft(null); }}><form className="modal" onSubmit={saveTask}><div className="modal-header"><div><span className="eyebrow">{taskDraft.id ? "EDIT TASK" : "NEW TASK"}</span><h2>{taskDraft.id ? "Refine the details" : "What needs doing?"}</h2></div><button type="button" onClick={() => setTaskDraft(null)} aria-label="Close">×</button></div><label>Task name<input autoFocus required value={taskDraft.title} onChange={(event) => setTaskDraft({ ...taskDraft, title: event.target.value })} placeholder="e.g. Publish customer story carousel" /></label><label>Notes<textarea value={taskDraft.notes} onChange={(event) => setTaskDraft({ ...taskDraft, notes: event.target.value })} placeholder="Context, links, or a clear definition of done" /></label><div className="field-grid"><label>Scheduled day<input type="date" value={taskDraft.scheduledDate} onChange={(event) => setTaskDraft({ ...taskDraft, scheduledDate: event.target.value })} /><small>Leave blank for brain dump</small></label><label>Estimated minutes<input type="number" min="1" max="1440" value={taskDraft.estimateMinutes} onChange={(event) => setTaskDraft({ ...taskDraft, estimateMinutes: Number(event.target.value) })} /></label></div><div className="field-grid"><label>KPI link<select value={taskDraft.kpiCode} onChange={(event) => setTaskDraft({ ...taskDraft, kpiCode: event.target.value })}><option value="">No KPI</option>{KPI_DEFS.map((kpi) => <option key={kpi.code} value={kpi.code}>{kpi.code} · {kpi.label}</option>)}</select></label><label>KPI units<input type="number" min="1" max="100" disabled={!taskDraft.kpiCode} value={taskDraft.kpiUnits} onChange={(event) => setTaskDraft({ ...taskDraft, kpiUnits: Number(event.target.value) })} /></label></div><div className="modal-actions">{taskDraft.id && <button type="button" className="danger-link" disabled={saving} onClick={() => void deleteTask()}>Delete task</button>}<button type="button" className="ghost-button" onClick={() => setTaskDraft(null)}>Cancel</button><button className="primary" disabled={saving}>{saving ? "Saving…" : "Save task"}</button></div></form></div>}
 
       {completing && <div className="modal-backdrop" role="presentation"><form className="modal completion-modal" onSubmit={completeTask}><div className="modal-header"><div><span className="eyebrow">COMPLETE TASK</span><h2>{completing.title}</h2></div><button type="button" onClick={() => setCompleting(null)} aria-label="Close">×</button></div><div className="estimate-callout"><span>Original estimate</span><strong>{formatMinutes(completing.estimateMinutes)}</strong></div><label>Actual minutes<input autoFocus required type="number" min="1" max="1440" value={completionActual} onChange={(event) => setCompletionActual(Number(event.target.value))} /></label><label>What explains the difference? <small>{completionActual === completing.estimateMinutes ? "Optional when the estimate was exact" : "Required"}</small><textarea required={completionActual !== completing.estimateMinutes} value={completionReason} onChange={(event) => setCompletionReason(event.target.value)} placeholder="What changed, blocked, or accelerated the work?" /></label><div className="modal-actions"><button type="button" className="ghost-button" onClick={() => setCompleting(null)}>Not yet</button><button className="primary" disabled={saving}>{saving ? "Logging…" : "Finish & log"}</button></div></form></div>}
 

@@ -1,5 +1,15 @@
 import { ensureDashboardSchema, getDashboardD1 } from "../../../db/ensure";
 
+export const dynamic = "force-dynamic";
+export const revalidate = 0;
+
+const noStoreHeaders = {
+  "Cache-Control": "private, no-store, no-cache, must-revalidate, max-age=0",
+  "CDN-Cache-Control": "no-store",
+  "Cloudflare-CDN-Cache-Control": "no-store",
+  Pragma: "no-cache",
+};
+
 const kpiCodes = new Set(["CP", "PO", "DA", "LA", "OP"]);
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -59,7 +69,7 @@ export async function GET() {
       tasks: (taskRows.results || []).map(parseTask),
       logs: (logRows.results || []).map((row) => ({ ...row, snapshot: JSON.parse(String(row.snapshot || "[]")) })),
       channels: (channelRows.results || []).map((row) => ({ ...row, active: Boolean(row.active) })),
-    });
+    }, { headers: noStoreHeaders });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unable to load the dashboard";
     return Response.json({ error: message }, { status: 500 });
@@ -126,7 +136,8 @@ export async function POST(request: Request) {
       await database.prepare("UPDATE tasks SET scheduled_date = NULL, status = 'backlog', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status != 'completed'").bind(payload.id).run();
     } else if (payload.action === "delete_task") {
       if (!payload.id) throw new Error("Task id is missing.");
-      await database.prepare("DELETE FROM tasks WHERE id = ?").bind(payload.id).run();
+      const deletion = await database.prepare("DELETE FROM tasks WHERE id = ?").bind(payload.id).run();
+      return Response.json({ ok: true, deleted: Number(deletion.meta.changes || 0) > 0 }, { headers: noStoreHeaders });
     } else if (payload.action === "toggle_channel") {
       if (!payload.id) throw new Error("Channel id is missing.");
       await database.prepare("UPDATE channels SET active = ? WHERE id = ?").bind(payload.active ? 1 : 0, payload.id).run();
@@ -156,7 +167,7 @@ export async function POST(request: Request) {
       return Response.json({ error: "Unknown dashboard action." }, { status: 400 });
     }
 
-    return Response.json({ ok: true });
+    return Response.json({ ok: true }, { headers: noStoreHeaders });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unable to update the dashboard";
     return Response.json({ error: message }, { status: 500 });

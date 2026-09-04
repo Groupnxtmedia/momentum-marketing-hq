@@ -57,6 +57,12 @@ export async function ensureDashboardSchema() {
         sort_order INTEGER NOT NULL DEFAULT 0
       )
     `),
+    database.prepare(`
+      CREATE TABLE IF NOT EXISTS app_state (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL
+      )
+    `),
     database.prepare("CREATE INDEX IF NOT EXISTS idx_tasks_scheduled_status ON tasks(scheduled_date, status)"),
     database.prepare("CREATE INDEX IF NOT EXISTS idx_tasks_status_created ON tasks(status, created_at)"),
     database.prepare("CREATE INDEX IF NOT EXISTS idx_tasks_completed_at ON tasks(completed_at)"),
@@ -77,8 +83,12 @@ export async function ensureDashboardSchema() {
     "INSERT OR IGNORE INTO channels (id, name, short_label, active, sort_order) VALUES (?, ?, ?, ?, ?)",
   ).bind(...item)));
 
-  const count = await database.prepare("SELECT COUNT(*) AS count FROM tasks").first<{ count: number }>();
-  if (!count?.count) {
+  const seedClaim = await database.prepare(
+    "INSERT OR IGNORE INTO app_state (key, value) VALUES ('starter_seeded', '1')",
+  ).run();
+  if (Number(seedClaim.meta.changes || 0) > 0) {
+    const count = await database.prepare("SELECT COUNT(*) AS count FROM tasks").first<{ count: number }>();
+    if (!count?.count) {
     const now = new Date().toISOString();
     const examples = [
       ["Write September campaign brief", "Shape the campaign message and offer hierarchy.", dateKey(), "completed", 45, 52, "Extra stakeholder notes needed to be incorporated.", "CP", 1, now],
@@ -93,10 +103,11 @@ export async function ensureDashboardSchema() {
       ["Explore TikTok content cadence", "Collect three competitor references.", null, "backlog", 40, null, "", null, 1, null],
       ["Refresh landing page screenshots", "", null, "backlog", 30, null, "", "DA", 1, null],
     ] as const;
-    await database.batch(examples.map((item, index) => database.prepare(`
-      INSERT INTO tasks (id, title, notes, scheduled_date, status, estimate_minutes, actual_minutes, discrepancy_reason, kpi_code, kpi_units, sort_order, completed_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(crypto.randomUUID(), item[0], item[1], item[2], item[3], item[4], item[5], item[6], item[7], item[8], index, item[9])));
+      await database.batch(examples.map((item, index) => database.prepare(`
+        INSERT INTO tasks (id, title, notes, scheduled_date, status, estimate_minutes, actual_minutes, discrepancy_reason, kpi_code, kpi_units, sort_order, completed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(crypto.randomUUID(), item[0], item[1], item[2], item[3], item[4], item[5], item[6], item[7], item[8], index, item[9])));
+    }
   }
 
   await database.prepare("PRAGMA optimize").run();
