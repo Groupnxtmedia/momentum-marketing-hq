@@ -16,6 +16,10 @@ export const metadata: Metadata = {
   metadataBase: new URL('https://momentum-marketing-hq.dean731508.chatgpt.site'),
   title: 'Momentum — Marketing Productivity',
   description: 'Plan your work, log your wins, and track marketing momentum.',
+  icons: {
+    icon: [{ url: '/favicon.png', type: 'image/png', sizes: '512x512' }],
+    apple: [{ url: '/favicon.png', type: 'image/png', sizes: '512x512' }],
+  },
   openGraph: {
     title: 'Momentum — Marketing Productivity',
     description: 'Plan the work. Log the wins.',
