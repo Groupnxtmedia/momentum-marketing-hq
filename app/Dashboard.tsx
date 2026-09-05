@@ -157,6 +157,7 @@ export default function Dashboard() {
   const [selectedDate, setSelectedDate] = useState(today);
   const [reportRange, setReportRange] = useState<Range>("7D");
   const [channelEditor, setChannelEditor] = useState(false);
+  const [selectedKpi, setSelectedKpi] = useState<(typeof KPI_DEFS)[number] | null>(null);
   const [greeting, setGreeting] = useState("Welcome back");
 
   const loadDashboard = useCallback(async () => {
@@ -178,6 +179,22 @@ export default function Dashboard() {
   useEffect(() => {
     const hour = new Date().getHours();
     setGreeting(hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening");
+  }, []);
+  useEffect(() => {
+    const syncTheme = () => {
+      const hour = new Date().getHours();
+      document.documentElement.dataset.momentumTheme = hour >= 19 || hour < 6 ? "dark" : "light";
+    };
+
+    syncTheme();
+    const timer = window.setInterval(syncTheme, 60_000);
+    document.addEventListener("visibilitychange", syncTheme);
+
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncTheme);
+      delete document.documentElement.dataset.momentumTheme;
+    };
   }, []);
   useEffect(() => {
     if (!toast) return;
@@ -211,9 +228,12 @@ export default function Dashboard() {
   const backlog = useMemo(() => tasks.filter((task) => task.status === "backlog"), [tasks]);
   const completedToday = todayTasks.filter((task) => task.status === "completed").length;
   const plannedToday = todayTasks.reduce((sum, task) => sum + task.estimateMinutes, 0);
+  const remainingTodayTasks = useMemo(() => todayTasks.filter((task) => task.status !== "completed"), [todayTasks]);
+  const remainingTodayMinutes = remainingTodayTasks.reduce((sum, task) => sum + task.estimateMinutes, 0);
   const weekStart = useMemo(() => startOfWeek(fromDateKey(today)), [today]);
   const weeklyCompleted = useMemo(() => tasks.filter((task) => task.status === "completed" && task.completedAt && new Date(task.completedAt) >= weekStart), [tasks, weekStart]);
   const weeklyTotals = useMemo(() => Object.fromEntries(KPI_DEFS.map((kpi) => [kpi.code, weeklyCompleted.filter((task) => task.kpiCode === kpi.code).reduce((sum, task) => sum + task.kpiUnits, 0)])), [weeklyCompleted]);
+  const selectedKpiTasks = selectedKpi ? weeklyCompleted.filter((task) => task.kpiCode === selectedKpi.code) : [];
   const activeChannels = channels.filter((channel) => channel.active);
 
   const calendarDays = useMemo(() => {
@@ -342,7 +362,7 @@ export default function Dashboard() {
                 {KPI_DEFS.map((kpi) => {
                   const value = Number(weeklyTotals[kpi.code] || 0);
                   const progress = Math.min(100, Math.round(value / kpi.target * 100));
-                  return <article className="kpi-card" key={kpi.code}><div className="kpi-top"><span className={`kpi-code ${kpi.tone}`}>{kpi.code}</span><small>{progress}%</small></div><strong>{value}<small> / {kpi.target}</small></strong><p>{kpi.label}</p><div className="progress"><span className={kpi.tone} style={{ width: `${progress}%` }} /></div></article>;
+                  return <button type="button" className="kpi-card" key={kpi.code} onClick={() => setSelectedKpi(kpi)} aria-label={`View this week's ${kpi.label} task breakdown`}><div className="kpi-top"><span className={`kpi-code ${kpi.tone}`}>{kpi.code}</span><small>{progress}%</small></div><strong>{value}<small> / {kpi.target}</small></strong><p>{kpi.label}</p><div className="progress"><span className={kpi.tone} style={{ width: `${progress}%` }} /></div><span className="kpi-open-hint">View tasks →</span></button>;
                 })}
               </div>
             </section>
@@ -360,7 +380,7 @@ export default function Dashboard() {
           </div>
 
           <aside className="right-rail">
-            <section className="focus-card"><span className="eyebrow">TODAY'S FOCUS</span><strong>{formatMinutes(plannedToday)}</strong><p>Planned across {todayTasks.length} priorities</p><div className="focus-bars">{todayTasks.slice(0, 5).map((task) => <i key={task.id} style={{ height: `${Math.max(20, Math.min(100, task.estimateMinutes))}%` }} />)}{!todayTasks.length && <><i /><i /><i /><i /><i /></>}</div></section>
+            <section className="focus-card"><span className="eyebrow">TODAY'S FOCUS</span><strong>{formatMinutes(remainingTodayMinutes)}</strong><p>{remainingTodayTasks.length ? `Estimated across ${remainingTodayTasks.length} unfinished ${remainingTodayTasks.length === 1 ? "task" : "tasks"}` : todayTasks.length ? "All planned work is complete" : "No work is scheduled yet"}</p><div className="focus-progress"><span>{completedToday}/{todayTasks.length} complete</span><b>{todayTasks.length ? Math.round(completedToday / todayTasks.length * 100) : 0}%</b></div><div className="focus-bars">{remainingTodayTasks.slice(0, 5).map((task) => <i key={task.id} style={{ height: `${Math.max(20, Math.min(100, task.estimateMinutes))}%` }} />)}{!remainingTodayTasks.length && <><i /><i /><i /><i /><i /></>}</div></section>
             <section className="channels-card"><div className="section-heading"><h3>Active channels</h3><b>{activeChannels.length}</b></div><p>{channels.length - activeChannels.length} channel{channels.length - activeChannels.length === 1 ? "" : "s"} available to activate</p><div className="channel-row">{activeChannels.map((channel) => <span title={channel.name} key={channel.id}>{channel.shortLabel}</span>)}</div><button className="manage-link" onClick={() => setChannelEditor(true)}>Manage channels →</button></section>
             <section className="dump-card"><span className="eyebrow">BRAIN DUMP</span><h3>Nothing gets lost.</h3><p>{backlog.length} unplanned {backlog.length === 1 ? "task is" : "tasks are"} ready when you are.</p><button onClick={() => navigate("brain")}>Open brain dump <span>→</span></button></section>
           </aside>
@@ -408,6 +428,8 @@ export default function Dashboard() {
       {assigning && <div className="modal-backdrop" role="presentation"><form className="modal mini-modal" onSubmit={async (event) => { event.preventDefault(); const ok = await request({ action: "assign_task", id: assigning.id, scheduledDate: assignDate }, `Scheduled for ${formatDay(assignDate)}.`); if (ok) setAssigning(null); }}><div className="modal-header"><div><span className="eyebrow">SCHEDULE TASK</span><h2>{assigning.title}</h2></div><button type="button" onClick={() => setAssigning(null)} aria-label="Close">×</button></div><label>Choose a day<input type="date" required value={assignDate} onChange={(event) => setAssignDate(event.target.value)} /></label><div className="modal-actions"><button type="button" className="ghost-button" onClick={() => setAssigning(null)}>Cancel</button><button className="primary" disabled={saving}>Add to day</button></div></form></div>}
 
       {channelEditor && <div className="modal-backdrop" role="presentation"><section className="modal channel-modal"><div className="modal-header"><div><span className="eyebrow">CHANNEL STATUS</span><h2>Active platforms</h2><p>Track the channel footprint your department is building toward.</p></div><button type="button" onClick={() => setChannelEditor(false)} aria-label="Close">×</button></div><div className="channel-options">{channels.map((channel) => <button key={channel.id} className={channel.active ? "active" : ""} onClick={() => void request({ action: "toggle_channel", id: channel.id, active: !channel.active }, `${channel.name} ${channel.active ? "deactivated" : "activated"}.`)}><span>{channel.shortLabel}</span><div><strong>{channel.name}</strong><small>{channel.active ? "Active" : "Inactive"}</small></div><i>{channel.active ? "✓" : "+"}</i></button>)}</div></section></div>}
+
+      {selectedKpi && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedKpi(null); }}><section className="modal kpi-detail-modal"><div className="modal-header"><div><span className="eyebrow">THIS WEEK · {selectedKpi.code}</span><h2>{selectedKpi.label}</h2><p>Every completed task that contributed to this KPI since {weekStart.toLocaleDateString("en-CA", { month: "short", day: "numeric" })}.</p></div><button type="button" onClick={() => setSelectedKpi(null)} aria-label="Close">×</button></div><div className="kpi-detail-total"><span className={`kpi-code ${selectedKpi.tone}`}>{selectedKpi.code}</span><div><strong>{Number(weeklyTotals[selectedKpi.code] || 0)}</strong><small>Total KPI units from {selectedKpiTasks.length} {selectedKpiTasks.length === 1 ? "task" : "tasks"}</small></div></div><div className="kpi-task-breakdown">{!selectedKpiTasks.length && <div className="kpi-detail-empty"><strong>No contributions yet this week.</strong><p>Complete a task tagged {selectedKpi.code} and it will appear here automatically.</p></div>}{selectedKpiTasks.map((task) => <article key={task.id}><span className={`task-kpi ${selectedKpi.tone}`}>{selectedKpi.code}{task.kpiUnits > 1 ? ` ×${task.kpiUnits}` : ""}</span><div><strong>{task.title}</strong><small>{task.completedAt ? new Date(task.completedAt).toLocaleDateString("en-CA", { weekday: "short", month: "short", day: "numeric" }) : "Completed this week"} · {formatMinutes(task.actualMinutes)} actual</small></div><b>+{task.kpiUnits}</b></article>)}</div><button className="kpi-detail-close" type="button" onClick={() => setSelectedKpi(null)}>Done</button></section></div>}
 
       {toast && <div className="toast" role="status">{toast}</div>}
     </main>
