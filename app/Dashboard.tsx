@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 
 type View = "today" | "calendar" | "brain" | "reports" | "logs";
 type Range = "7D" | "4W" | "12W";
+type ThemeMode = "light" | "dark";
 
 type Task = {
   id: string;
@@ -108,6 +109,11 @@ function formatDay(value: string, withYear = false) {
   }).format(fromDateKey(value));
 }
 
+function scheduledTheme(date = new Date()): ThemeMode {
+  const hour = date.getHours();
+  return hour >= 19 || hour < 6 ? "dark" : "light";
+}
+
 function TaskRow({ task, onComplete, onEdit, onReopen, onMove, compact = false }: {
   task: Task;
   onComplete: (task: Task) => void;
@@ -158,6 +164,8 @@ export default function Dashboard() {
   const [reportRange, setReportRange] = useState<Range>("7D");
   const [channelEditor, setChannelEditor] = useState(false);
   const [selectedKpi, setSelectedKpi] = useState<(typeof KPI_DEFS)[number] | null>(null);
+  const [themeMode, setThemeMode] = useState<ThemeMode>("light");
+  const [themeOverride, setThemeOverride] = useState<ThemeMode | null>(null);
   const [greeting, setGreeting] = useState("Welcome back");
 
   const loadDashboard = useCallback(async () => {
@@ -181,9 +189,16 @@ export default function Dashboard() {
     setGreeting(hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening");
   }, []);
   useEffect(() => {
+    let lastScheduledTheme = scheduledTheme();
     const syncTheme = () => {
-      const hour = new Date().getHours();
-      document.documentElement.dataset.momentumTheme = hour >= 19 || hour < 6 ? "dark" : "light";
+      const nextScheduledTheme = scheduledTheme();
+      if (nextScheduledTheme !== lastScheduledTheme) {
+        lastScheduledTheme = nextScheduledTheme;
+        setThemeOverride(null);
+      }
+      const nextTheme = themeOverride || nextScheduledTheme;
+      setThemeMode(nextTheme);
+      document.documentElement.dataset.momentumTheme = nextTheme;
     };
 
     syncTheme();
@@ -195,7 +210,7 @@ export default function Dashboard() {
       document.removeEventListener("visibilitychange", syncTheme);
       delete document.documentElement.dataset.momentumTheme;
     };
-  }, []);
+  }, [themeOverride]);
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(""), 4200);
@@ -351,7 +366,7 @@ export default function Dashboard() {
         <header className="topbar">
           <button className="mobile-menu" aria-label="Open navigation" onClick={() => setMobileNav(true)}>☰</button>
           <div><p className="eyebrow">{formatDay(today).toUpperCase()}</p><h1>{greeting}, Dean.</h1></div>
-          <div className="header-actions"><button className="icon-button" aria-label="Open daily logs" onClick={() => navigate("logs")}>◷</button><button className="primary" onClick={() => openNewTask(view === "brain" ? null : view === "calendar" ? selectedDate : today)}>＋ <span>Add task</span></button></div>
+          <div className="header-actions"><button type="button" className={`theme-toggle ${themeMode}`} aria-label={`Switch to ${themeMode === "dark" ? "light" : "dark"} mode`} title={`Preview ${themeMode === "dark" ? "light" : "dark"} mode. Automatic scheduling resumes at the next 6 AM or 7 PM change.`} aria-pressed={themeMode === "dark"} onClick={() => setThemeOverride(themeMode === "dark" ? "light" : "dark")}><span aria-hidden="true">☀</span><i aria-hidden="true"><b /></i><span aria-hidden="true">☾</span></button><button className="icon-button" aria-label="Open daily logs" onClick={() => navigate("logs")}>◷</button><button className="primary" onClick={() => openNewTask(view === "brain" ? null : view === "calendar" ? selectedDate : today)}>＋ <span>Add task</span></button></div>
         </header>
 
         {view === "today" && <div className="content-grid view-enter">
