@@ -351,7 +351,7 @@ export default function Dashboard() {
     <main className="app-shell live-shell">
       <button className={`mobile-scrim ${mobileNav ? "show" : ""}`} aria-label="Close navigation" onClick={() => setMobileNav(false)} />
       <aside className={`sidebar ${mobileNav ? "open" : ""}`}>
-        <div className="brand"><span className="brand-mark">M</span><span>Momentum</span><button className="nav-close" onClick={() => setMobileNav(false)} aria-label="Close navigation">×</button></div>
+        <div className="brand"><span className="brand-mark"><img src="/momentum-mark.png" alt="" /></span><span>Momentum</span><button className="nav-close" onClick={() => setMobileNav(false)} aria-label="Close navigation">×</button></div>
         <nav aria-label="Main navigation">
           {NAV.map((item) => <button key={item.id} className={`nav-item ${view === item.id ? "active" : ""}`} onClick={() => navigate(item.id)}><span>{item.icon}</span>{item.label}{item.id === "brain" && <b>{backlog.length}</b>}</button>)}
         </nav>

@@ -9,7 +9,8 @@ button { color:inherit; }
 .app-shell { width:min(1500px,calc(100% - 48px)); min-height:calc(100vh - 48px); margin:24px auto; display:grid; grid-template-columns:230px 1fr; overflow:hidden; background:rgba(249,253,250,.94); border:1px solid rgba(255,255,255,.72); border-radius:28px; box-shadow:0 28px 80px rgba(33,99,65,.15); }
 .sidebar { display:flex; flex-direction:column; min-height:calc(100vh - 48px); padding:32px 22px 24px; background:linear-gradient(180deg,#eaf9ed,#f4fbf4); border-right:1px solid #d9eadf; }
 .brand { display:flex; align-items:center; gap:10px; margin:0 8px 42px; font-size:18px; font-weight:800; letter-spacing:-.03em; }
-.brand-mark { display:grid; place-items:center; width:31px; height:31px; border-radius:10px 10px 10px 3px; color:white; background:#2e9d65; }
+.brand-mark { width:31px; height:31px; display:grid; place-items:center; overflow:hidden; border-radius:10px 10px 10px 3px; background:#2e9d65; }
+.brand-mark img { width:25px; height:25px; display:block; object-fit:contain; }
 nav { display:grid; gap:7px; }
 .nav-item { display:flex; align-items:center; gap:12px; min-height:44px; padding:0 13px; border-radius:12px; color:#67766e; text-decoration:none; font-size:14px; font-weight:650; }
 .nav-item span { width:20px; font-size:18px; text-align:center; }

@@ -17,8 +17,8 @@ export const metadata: Metadata = {
   title: 'Momentum — Marketing Productivity',
   description: 'Plan your work, log your wins, and track marketing momentum.',
   icons: {
-    icon: [{ url: '/favicon.png', type: 'image/png', sizes: '512x512' }],
-    apple: [{ url: '/favicon.png', type: 'image/png', sizes: '512x512' }],
+    icon: [{ url: '/favicon.png?v=2', type: 'image/png', sizes: '512x512' }],
+    apple: [{ url: '/favicon.png?v=2', type: 'image/png', sizes: '512x512' }],
   },
   openGraph: {
     title: 'Momentum — Marketing Productivity',
