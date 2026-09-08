@@ -11,6 +11,7 @@ const noStoreHeaders = {
 };
 
 const kpiCodes = new Set(["CP", "PO", "DA", "LA", "OP"]);
+const priorities = new Set(["urgent", "high", "medium", "low"]);
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 
 type Payload = {
@@ -24,6 +25,7 @@ type Payload = {
   discrepancyReason?: string;
   kpiCode?: string | null;
   kpiUnits?: number;
+  priority?: string;
   date?: string;
   active?: boolean;
 };
@@ -51,10 +53,12 @@ export async function GET() {
         SELECT id, title, notes, scheduled_date AS scheduledDate, status,
           estimate_minutes AS estimateMinutes, actual_minutes AS actualMinutes,
           discrepancy_reason AS discrepancyReason, kpi_code AS kpiCode,
-          kpi_units AS kpiUnits, sort_order AS sortOrder, completed_at AS completedAt,
+          kpi_units AS kpiUnits, priority, sort_order AS sortOrder, completed_at AS completedAt,
           created_at AS createdAt, updated_at AS updatedAt
         FROM tasks
-        ORDER BY CASE WHEN scheduled_date IS NULL THEN 1 ELSE 0 END, scheduled_date DESC, sort_order, created_at
+        ORDER BY CASE WHEN scheduled_date IS NULL THEN 1 ELSE 0 END, scheduled_date DESC,
+          CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 2 END,
+          sort_order, created_at
       `).all<Record<string, unknown>>(),
       database.prepare(`
         SELECT id, log_date AS logDate, total_assigned AS totalAssigned,
@@ -89,11 +93,12 @@ export async function POST(request: Request) {
       const estimate = Math.max(1, Math.min(1440, Number(payload.estimateMinutes) || 30));
       const kpiCode = payload.kpiCode && kpiCodes.has(payload.kpiCode) ? payload.kpiCode : null;
       const kpiUnits = Math.max(1, Math.min(100, Number(payload.kpiUnits) || 1));
+      const priority = payload.priority && priorities.has(payload.priority) ? payload.priority : "medium";
       const max = await database.prepare("SELECT COALESCE(MAX(sort_order), 0) AS value FROM tasks WHERE scheduled_date IS ?").bind(scheduledDate).first<{ value: number }>();
       await database.prepare(`
-        INSERT INTO tasks (id, title, notes, scheduled_date, status, estimate_minutes, kpi_code, kpi_units, sort_order)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).bind(crypto.randomUUID(), title, payload.notes?.trim() || "", scheduledDate, scheduledDate ? "planned" : "backlog", estimate, kpiCode, kpiUnits, Number(max?.value || 0) + 1).run();
+        INSERT INTO tasks (id, title, notes, scheduled_date, status, estimate_minutes, kpi_code, kpi_units, priority, sort_order)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(crypto.randomUUID(), title, payload.notes?.trim() || "", scheduledDate, scheduledDate ? "planned" : "backlog", estimate, kpiCode, kpiUnits, priority, Number(max?.value || 0) + 1).run();
     } else if (payload.action === "update_task") {
       if (!payload.id) throw new Error("Task id is missing.");
       const title = payload.title?.trim();
@@ -102,11 +107,12 @@ export async function POST(request: Request) {
       const estimate = Math.max(1, Math.min(1440, Number(payload.estimateMinutes) || 30));
       const kpiCode = payload.kpiCode && kpiCodes.has(payload.kpiCode) ? payload.kpiCode : null;
       const kpiUnits = Math.max(1, Math.min(100, Number(payload.kpiUnits) || 1));
+      const priority = payload.priority && priorities.has(payload.priority) ? payload.priority : "medium";
       await database.prepare(`
         UPDATE tasks SET title = ?, notes = ?, scheduled_date = ?, estimate_minutes = ?,
-          kpi_code = ?, kpi_units = ?, status = CASE WHEN status = 'completed' THEN status WHEN ? IS NULL THEN 'backlog' ELSE 'planned' END,
+          kpi_code = ?, kpi_units = ?, priority = ?, status = CASE WHEN status = 'completed' THEN status WHEN ? IS NULL THEN 'backlog' ELSE 'planned' END,
           updated_at = CURRENT_TIMESTAMP WHERE id = ?
-      `).bind(title, payload.notes?.trim() || "", scheduledDate, estimate, kpiCode, kpiUnits, scheduledDate, payload.id).run();
+      `).bind(title, payload.notes?.trim() || "", scheduledDate, estimate, kpiCode, kpiUnits, priority, scheduledDate, payload.id).run();
     } else if (payload.action === "complete_task") {
       if (!payload.id) throw new Error("Task id is missing.");
       const actual = Math.max(1, Math.min(1440, Number(payload.actualMinutes) || 0));
@@ -146,8 +152,10 @@ export async function POST(request: Request) {
       if (!date) return Response.json({ error: "Choose a valid log date." }, { status: 400 });
       const result = await database.prepare(`
         SELECT id, title, status, estimate_minutes AS estimateMinutes, actual_minutes AS actualMinutes,
-          discrepancy_reason AS discrepancyReason, kpi_code AS kpiCode, kpi_units AS kpiUnits
-        FROM tasks WHERE scheduled_date = ? ORDER BY sort_order, created_at
+          discrepancy_reason AS discrepancyReason, kpi_code AS kpiCode, kpi_units AS kpiUnits, priority
+        FROM tasks WHERE scheduled_date = ?
+        ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 2 END,
+          sort_order, created_at
       `).bind(date).all<Record<string, unknown>>();
       const rows = result.results || [];
       const completed = rows.filter((row) => row.status === "completed");

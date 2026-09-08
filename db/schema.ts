@@ -14,6 +14,7 @@ export const tasks = sqliteTable(
     discrepancyReason: text("discrepancy_reason").notNull().default(""),
     kpiCode: text("kpi_code"),
     kpiUnits: integer("kpi_units").notNull().default(1),
+    priority: text("priority").notNull().default("medium"),
     sortOrder: integer("sort_order").notNull().default(0),
     completedAt: text("completed_at"),
     createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),

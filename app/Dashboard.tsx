@@ -5,6 +5,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 type View = "today" | "calendar" | "brain" | "reports" | "logs";
 type Range = "7D" | "4W" | "12W";
 type ThemeMode = "light" | "dark";
+type Priority = "urgent" | "high" | "medium" | "low";
 
 type Task = {
   id: string;
@@ -17,6 +18,7 @@ type Task = {
   discrepancyReason: string;
   kpiCode: string | null;
   kpiUnits: number;
+  priority: Priority;
   sortOrder: number;
   completedAt: string | null;
   createdAt: string;
@@ -29,7 +31,7 @@ type DayLog = {
   completedCount: number;
   plannedMinutes: number;
   actualMinutes: number;
-  snapshot: Array<Pick<Task, "id" | "title" | "status" | "estimateMinutes" | "actualMinutes" | "discrepancyReason" | "kpiCode" | "kpiUnits">>;
+  snapshot: Array<Pick<Task, "id" | "title" | "status" | "estimateMinutes" | "actualMinutes" | "discrepancyReason" | "kpiCode" | "kpiUnits"> & { priority?: Priority }>;
   createdAt: string;
 };
 
@@ -43,6 +45,7 @@ type TaskDraft = {
   estimateMinutes: number;
   kpiCode: string;
   kpiUnits: number;
+  priority: Priority;
 };
 
 const KPI_DEFS = [
@@ -52,6 +55,15 @@ const KPI_DEFS = [
   { code: "LA", label: "Campaigns + ad sets launched", short: "Launched", target: 3, tone: "amber" },
   { code: "OP", label: "Campaigns improved", short: "Improved", target: 5, tone: "green" },
 ] as const;
+
+const PRIORITY_DEFS: ReadonlyArray<{ value: Priority; label: string; short: string }> = [
+  { value: "urgent", label: "Urgent", short: "Urgent" },
+  { value: "high", label: "High-Priority", short: "High-Priority" },
+  { value: "medium", label: "Medium Priority", short: "Medium Priority" },
+  { value: "low", label: "Low Priority", short: "Low Priority" },
+];
+
+const PRIORITY_ORDER: Record<Priority, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
 
 const NAV: Array<{ id: View; label: string; icon: string }> = [
   { id: "today", label: "Today", icon: "⌂" },
@@ -68,7 +80,23 @@ const emptyDraft: TaskDraft = {
   estimateMinutes: 30,
   kpiCode: "",
   kpiUnits: 1,
+  priority: "medium",
 };
+
+function normalizedPriority(value?: string): Priority {
+  return PRIORITY_DEFS.some((priority) => priority.value === value) ? value as Priority : "medium";
+}
+
+function priorityShortLabel(value?: string) {
+  const normalized = normalizedPriority(value);
+  return PRIORITY_DEFS.find((priority) => priority.value === normalized)?.short || "Medium";
+}
+
+function sortTasksByPriority(a: Task, b: Task) {
+  return PRIORITY_ORDER[normalizedPriority(a.priority)] - PRIORITY_ORDER[normalizedPriority(b.priority)]
+    || a.sortOrder - b.sortOrder
+    || a.createdAt.localeCompare(b.createdAt);
+}
 
 function toDateKey(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -136,7 +164,10 @@ function TaskRow({ task, onComplete, onEdit, onReopen, onMove, compact = false }
           {task.notes ? ` · ${task.notes}` : ""}
         </small>
       </button>
-      {task.kpiCode && <span className={`task-kpi ${KPI_DEFS.find((item) => item.code === task.kpiCode)?.tone || "green"}`}>{task.kpiCode}{task.kpiUnits > 1 ? ` ×${task.kpiUnits}` : ""}</span>}
+      <div className="task-labels">
+        <span className={`priority-badge priority-${normalizedPriority(task.priority)}`} title={`${PRIORITY_DEFS.find((item) => item.value === normalizedPriority(task.priority))?.label || "Medium Priority"} task`}>{priorityShortLabel(task.priority)}</span>
+        {task.kpiCode && <span className={`task-kpi ${KPI_DEFS.find((item) => item.code === task.kpiCode)?.tone || "green"}`}>{task.kpiCode}{task.kpiUnits > 1 ? ` ×${task.kpiUnits}` : ""}</span>}
+      </div>
       {onMove && task.status !== "completed" && <button className="pill-action" onClick={() => onMove(task)}>Schedule</button>}
       <button className="edit-dot" onClick={() => onEdit(task)} aria-label={`Edit ${task.title}`}>•••</button>
     </div>
@@ -239,8 +270,8 @@ export default function Dashboard() {
     }
   }, [loadDashboard]);
 
-  const todayTasks = useMemo(() => tasks.filter((task) => task.scheduledDate === today), [tasks, today]);
-  const backlog = useMemo(() => tasks.filter((task) => task.status === "backlog"), [tasks]);
+  const todayTasks = useMemo(() => tasks.filter((task) => task.scheduledDate === today).sort(sortTasksByPriority), [tasks, today]);
+  const backlog = useMemo(() => tasks.filter((task) => task.status === "backlog").sort(sortTasksByPriority), [tasks]);
   const completedToday = todayTasks.filter((task) => task.status === "completed").length;
   const plannedToday = todayTasks.reduce((sum, task) => sum + task.estimateMinutes, 0);
   const remainingTodayTasks = useMemo(() => todayTasks.filter((task) => task.status !== "completed"), [todayTasks]);
@@ -256,7 +287,7 @@ export default function Dashboard() {
     const gridStart = addDays(first, -first.getDay());
     return Array.from({ length: 42 }, (_, index) => addDays(gridStart, index));
   }, [calendarCursor]);
-  const selectedTasks = tasks.filter((task) => task.scheduledDate === selectedDate);
+  const selectedTasks = tasks.filter((task) => task.scheduledDate === selectedDate).sort(sortTasksByPriority);
 
   const reportConfig = reportRange === "7D" ? { days: 7, bucket: 1 } : reportRange === "4W" ? { days: 28, bucket: 7 } : { days: 84, bucket: 7 };
   const reportStart = useMemo(() => addDays(fromDateKey(today), -(reportConfig.days - 1)), [today, reportConfig.days]);
@@ -297,6 +328,7 @@ export default function Dashboard() {
       estimateMinutes: task.estimateMinutes,
       kpiCode: task.kpiCode || "",
       kpiUnits: task.kpiUnits,
+      priority: normalizedPriority(task.priority),
     });
   }
 
@@ -432,11 +464,11 @@ export default function Dashboard() {
 
         {view === "logs" && <section className="page-view view-enter">
           <div className="page-heading"><div><span className="eyebrow">YOUR RECORD</span><h2>Daily logs</h2><p>A durable timeline of what was assigned, finished, and learned.</p></div><button className="secondary-button" onClick={() => void generateLog()}>Generate today’s log</button></div>
-          <div className="log-list">{!logs.length && <div className="log-empty"><span>≡</span><h3>No daily logs yet</h3><p>At the end of a workday, generate a log to tally the plan and carry unfinished work forward.</p><button onClick={() => void generateLog()}>Generate today’s log</button></div>}{logs.map((log) => { const percent = log.totalAssigned ? Math.round(log.completedCount / log.totalAssigned * 100) : 0; return <details className="log-card" key={log.id}><summary><div className="log-date"><span>{fromDateKey(log.logDate).toLocaleDateString("en-CA", { month: "short" }).toUpperCase()}</span><strong>{fromDateKey(log.logDate).getDate()}</strong></div><div className="log-title"><strong>{formatDay(log.logDate, true)}</strong><small>{log.completedCount} of {log.totalAssigned} tasks completed</small></div><div className="log-stat"><strong>{percent}%</strong><small>completion</small></div><div className="log-stat"><strong>{formatMinutes(log.actualMinutes)}</strong><small>focused time</small></div><span className="log-chevron">⌄</span></summary><div className="log-details">{log.snapshot.map((task) => <div key={task.id}><span className={`mini-check ${task.status === "completed" ? "done" : ""}`}>{task.status === "completed" ? "✓" : ""}</span><p><strong>{task.title}</strong><small>{formatMinutes(task.estimateMinutes)} planned · {task.status === "completed" ? `${formatMinutes(task.actualMinutes)} actual` : "Moved to brain dump"}</small>{task.discrepancyReason && <em>“{task.discrepancyReason}”</em>}</p>{task.kpiCode && <span className="task-kpi">{task.kpiCode}</span>}</div>)}</div></details>; })}</div>
+          <div className="log-list">{!logs.length && <div className="log-empty"><span>≡</span><h3>No daily logs yet</h3><p>At the end of a workday, generate a log to tally the plan and carry unfinished work forward.</p><button onClick={() => void generateLog()}>Generate today’s log</button></div>}{logs.map((log) => { const percent = log.totalAssigned ? Math.round(log.completedCount / log.totalAssigned * 100) : 0; return <details className="log-card" key={log.id}><summary><div className="log-date"><span>{fromDateKey(log.logDate).toLocaleDateString("en-CA", { month: "short" }).toUpperCase()}</span><strong>{fromDateKey(log.logDate).getDate()}</strong></div><div className="log-title"><strong>{formatDay(log.logDate, true)}</strong><small>{log.completedCount} of {log.totalAssigned} tasks completed</small></div><div className="log-stat"><strong>{percent}%</strong><small>completion</small></div><div className="log-stat"><strong>{formatMinutes(log.actualMinutes)}</strong><small>focused time</small></div><span className="log-chevron">⌄</span></summary><div className="log-details">{log.snapshot.map((task) => <div key={task.id}><span className={`mini-check ${task.status === "completed" ? "done" : ""}`}>{task.status === "completed" ? "✓" : ""}</span><p><strong>{task.title}</strong><small>{formatMinutes(task.estimateMinutes)} planned · {task.status === "completed" ? `${formatMinutes(task.actualMinutes)} actual` : "Moved to brain dump"}</small>{task.discrepancyReason && <em>“{task.discrepancyReason}”</em>}</p><div className="task-labels"><span className={`priority-badge priority-${normalizedPriority(task.priority)}`}>{priorityShortLabel(task.priority)}</span>{task.kpiCode && <span className="task-kpi">{task.kpiCode}</span>}</div></div>)}</div></details>; })}</div>
         </section>}
       </section>
 
-      {taskDraft && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setTaskDraft(null); }}><form className="modal" onSubmit={saveTask}><div className="modal-header"><div><span className="eyebrow">{taskDraft.id ? "EDIT TASK" : "NEW TASK"}</span><h2>{taskDraft.id ? "Refine the details" : "What needs doing?"}</h2></div><button type="button" onClick={() => setTaskDraft(null)} aria-label="Close">×</button></div><label>Task name<input autoFocus required value={taskDraft.title} onChange={(event) => setTaskDraft({ ...taskDraft, title: event.target.value })} placeholder="e.g. Publish customer story carousel" /></label><label>Notes<textarea value={taskDraft.notes} onChange={(event) => setTaskDraft({ ...taskDraft, notes: event.target.value })} placeholder="Context, links, or a clear definition of done" /></label><div className="field-grid"><label>Scheduled day<input type="date" value={taskDraft.scheduledDate} onChange={(event) => setTaskDraft({ ...taskDraft, scheduledDate: event.target.value })} /><small>Leave blank for brain dump</small></label><label>Estimated minutes<input type="number" min="1" max="1440" value={taskDraft.estimateMinutes} onChange={(event) => setTaskDraft({ ...taskDraft, estimateMinutes: Number(event.target.value) })} /></label></div><div className="field-grid"><label>KPI link<select value={taskDraft.kpiCode} onChange={(event) => setTaskDraft({ ...taskDraft, kpiCode: event.target.value })}><option value="">No KPI</option>{KPI_DEFS.map((kpi) => <option key={kpi.code} value={kpi.code}>{kpi.code} · {kpi.label}</option>)}</select></label><label>KPI units<input type="number" min="1" max="100" disabled={!taskDraft.kpiCode} value={taskDraft.kpiUnits} onChange={(event) => setTaskDraft({ ...taskDraft, kpiUnits: Number(event.target.value) })} /></label></div><div className="modal-actions">{taskDraft.id && <button type="button" className="danger-link" disabled={saving} onClick={() => void deleteTask()}>Delete task</button>}<button type="button" className="ghost-button" onClick={() => setTaskDraft(null)}>Cancel</button><button className="primary" disabled={saving}>{saving ? "Saving…" : "Save task"}</button></div></form></div>}
+      {taskDraft && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setTaskDraft(null); }}><form className="modal" onSubmit={saveTask}><div className="modal-header"><div><span className="eyebrow">{taskDraft.id ? "EDIT TASK" : "NEW TASK"}</span><h2>{taskDraft.id ? "Refine the details" : "What needs doing?"}</h2></div><button type="button" onClick={() => setTaskDraft(null)} aria-label="Close">×</button></div><label>Task name<input autoFocus required value={taskDraft.title} onChange={(event) => setTaskDraft({ ...taskDraft, title: event.target.value })} placeholder="e.g. Publish customer story carousel" /></label><label>Notes<textarea value={taskDraft.notes} onChange={(event) => setTaskDraft({ ...taskDraft, notes: event.target.value })} placeholder="Context, links, or a clear definition of done" /></label><div className="field-grid"><label>Scheduled day<input type="date" value={taskDraft.scheduledDate} onChange={(event) => setTaskDraft({ ...taskDraft, scheduledDate: event.target.value })} /><small>Leave blank for brain dump</small></label><label>Estimated minutes<input type="number" min="1" max="1440" value={taskDraft.estimateMinutes} onChange={(event) => setTaskDraft({ ...taskDraft, estimateMinutes: Number(event.target.value) })} /></label></div><div className="field-grid field-grid-three"><label>Priority<select value={taskDraft.priority} onChange={(event) => setTaskDraft({ ...taskDraft, priority: event.target.value as Priority })}>{PRIORITY_DEFS.map((priority) => <option key={priority.value} value={priority.value}>{priority.label}</option>)}</select></label><label>KPI link<select value={taskDraft.kpiCode} onChange={(event) => setTaskDraft({ ...taskDraft, kpiCode: event.target.value })}><option value="">No KPI</option>{KPI_DEFS.map((kpi) => <option key={kpi.code} value={kpi.code}>{kpi.code} · {kpi.label}</option>)}</select></label><label>KPI units<input type="number" min="1" max="100" disabled={!taskDraft.kpiCode} value={taskDraft.kpiUnits} onChange={(event) => setTaskDraft({ ...taskDraft, kpiUnits: Number(event.target.value) })} /></label></div><div className="modal-actions">{taskDraft.id && <button type="button" className="danger-link" disabled={saving} onClick={() => void deleteTask()}>Delete task</button>}<button type="button" className="ghost-button" onClick={() => setTaskDraft(null)}>Cancel</button><button className="primary" disabled={saving}>{saving ? "Saving…" : "Save task"}</button></div></form></div>}
 
       {completing && <div className="modal-backdrop" role="presentation"><form className="modal completion-modal" onSubmit={completeTask}><div className="modal-header"><div><span className="eyebrow">COMPLETE TASK</span><h2>{completing.title}</h2></div><button type="button" onClick={() => setCompleting(null)} aria-label="Close">×</button></div><div className="estimate-callout"><span>Original estimate</span><strong>{formatMinutes(completing.estimateMinutes)}</strong></div><label>Actual minutes<input autoFocus required type="number" min="1" max="1440" value={completionActual} onChange={(event) => setCompletionActual(Number(event.target.value))} /></label><label>What explains the difference? <small>{completionActual === completing.estimateMinutes ? "Optional when the estimate was exact" : "Required"}</small><textarea required={completionActual !== completing.estimateMinutes} value={completionReason} onChange={(event) => setCompletionReason(event.target.value)} placeholder="What changed, blocked, or accelerated the work?" /></label><div className="modal-actions"><button type="button" className="ghost-button" onClick={() => setCompleting(null)}>Not yet</button><button className="primary" disabled={saving}>{saving ? "Logging…" : "Finish & log"}</button></div></form></div>}
 

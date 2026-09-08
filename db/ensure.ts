@@ -29,6 +29,7 @@ export async function ensureDashboardSchema() {
         discrepancy_reason TEXT NOT NULL DEFAULT '',
         kpi_code TEXT,
         kpi_units INTEGER NOT NULL DEFAULT 1,
+        priority TEXT NOT NULL DEFAULT 'medium',
         sort_order INTEGER NOT NULL DEFAULT 0,
         completed_at TEXT,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
