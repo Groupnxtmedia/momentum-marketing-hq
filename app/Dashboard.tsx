@@ -7,6 +7,20 @@ type Range = "7D" | "4W" | "12W";
 type ThemeMode = "light" | "dark";
 type Priority = "urgent" | "high" | "medium" | "low";
 
+type TaskPart = {
+  id: string;
+  taskId: string;
+  title: string;
+  scheduledDate: string | null;
+  status: "planned" | "completed" | "backlog";
+  estimateMinutes: number;
+  actualMinutes: number | null;
+  discrepancyReason: string;
+  sortOrder: number;
+  completedAt: string | null;
+  createdAt: string;
+};
+
 type Task = {
   id: string;
   title: string;
@@ -22,6 +36,18 @@ type Task = {
   sortOrder: number;
   completedAt: string | null;
   createdAt: string;
+  parts: TaskPart[];
+};
+
+type WorkItem = {
+  key: string;
+  task: Task;
+  part: TaskPart | null;
+  status: "planned" | "completed" | "backlog";
+  estimateMinutes: number;
+  actualMinutes: number | null;
+  discrepancyReason: string;
+  completedAt: string | null;
 };
 
 type DayLog = {
@@ -31,7 +57,7 @@ type DayLog = {
   completedCount: number;
   plannedMinutes: number;
   actualMinutes: number;
-  snapshot: Array<Pick<Task, "id" | "title" | "status" | "estimateMinutes" | "actualMinutes" | "discrepancyReason" | "kpiCode" | "kpiUnits"> & { priority?: Priority }>;
+  snapshot: Array<Pick<Task, "id" | "title" | "status" | "estimateMinutes" | "actualMinutes" | "discrepancyReason" | "kpiCode" | "kpiUnits"> & { priority?: Priority; kind?: "task" | "part"; partIndex?: number; partCount?: number }>;
   createdAt: string;
 };
 
@@ -46,6 +72,14 @@ type TaskDraft = {
   kpiCode: string;
   kpiUnits: number;
   priority: Priority;
+  parts: Array<{
+    id?: string;
+    title: string;
+    scheduledDate: string;
+    estimateMinutes: number;
+    status?: TaskPart["status"];
+    actualMinutes?: number | null;
+  }>;
 };
 
 const KPI_DEFS = [
@@ -81,6 +115,7 @@ const emptyDraft: TaskDraft = {
   kpiCode: "",
   kpiUnits: 1,
   priority: "medium",
+  parts: [],
 };
 
 function normalizedPriority(value?: string): Priority {
@@ -96,6 +131,42 @@ function sortTasksByPriority(a: Task, b: Task) {
   return PRIORITY_ORDER[normalizedPriority(a.priority)] - PRIORITY_ORDER[normalizedPriority(b.priority)]
     || a.sortOrder - b.sortOrder
     || a.createdAt.localeCompare(b.createdAt);
+}
+
+function sortWorkItems(a: WorkItem, b: WorkItem) {
+  return sortTasksByPriority(a.task, b.task) || (a.part?.sortOrder || 0) - (b.part?.sortOrder || 0);
+}
+
+function taskWorkItem(task: Task): WorkItem {
+  return {
+    key: `task-${task.id}`,
+    task,
+    part: null,
+    status: task.status,
+    estimateMinutes: task.estimateMinutes,
+    actualMinutes: task.actualMinutes,
+    discrepancyReason: task.discrepancyReason,
+    completedAt: task.completedAt,
+  };
+}
+
+function partWorkItem(task: Task, part: TaskPart): WorkItem {
+  return {
+    key: `part-${part.id}`,
+    task,
+    part,
+    status: part.status,
+    estimateMinutes: part.estimateMinutes,
+    actualMinutes: part.actualMinutes,
+    discrepancyReason: part.discrepancyReason,
+    completedAt: part.completedAt,
+  };
+}
+
+function workItemsForDate(tasks: Task[], date: string) {
+  return tasks.flatMap((task) => task.parts.length
+    ? task.parts.filter((part) => part.scheduledDate === date).map((part) => partWorkItem(task, part))
+    : task.scheduledDate === date ? [taskWorkItem(task)] : []).sort(sortWorkItems);
 }
 
 function toDateKey(date: Date) {
@@ -142,33 +213,39 @@ function scheduledTheme(date = new Date()): ThemeMode {
   return hour >= 19 || hour < 6 ? "dark" : "light";
 }
 
-function TaskRow({ task, onComplete, onEdit, onReopen, onMove, compact = false }: {
-  task: Task;
-  onComplete: (task: Task) => void;
+function TaskRow({ item, onComplete, onEdit, onReopen, onMove, compact = false }: {
+  item: WorkItem;
+  onComplete: (item: WorkItem) => void;
   onEdit: (task: Task) => void;
-  onReopen: (task: Task) => void;
+  onReopen: (item: WorkItem) => void;
   onMove?: (task: Task) => void;
   compact?: boolean;
 }) {
+  const { task, part } = item;
+  const isContainer = task.parts.length > 0 && !part;
+  const completedParts = task.parts.filter((taskPart) => taskPart.status === "completed").length;
+  const partNumber = part ? task.parts.findIndex((taskPart) => taskPart.id === part.id) + 1 : 0;
+  const timing = item.status === "completed" ? `${formatMinutes(item.actualMinutes)} actual` : `${formatMinutes(item.estimateMinutes)} estimated`;
+  const detail = isContainer
+    ? `${completedParts} of ${task.parts.length} parts complete · ${formatMinutes(task.estimateMinutes)} total`
+    : part ? `Part ${partNumber} of ${task.parts.length}: ${part.title} · ${timing}` : `${timing}${task.notes ? ` · ${task.notes}` : ""}`;
   return (
-    <div className={`live-task-pill ${task.status === "completed" ? "is-done" : ""} ${compact ? "compact" : ""}`}>
+    <div className={`live-task-pill ${item.status === "completed" ? "is-done" : ""} ${isContainer ? "is-split-container" : ""} ${compact ? "compact" : ""}`}>
       <button
-        className="task-check"
-        aria-label={task.status === "completed" ? `Reopen ${task.title}` : `Complete ${task.title}`}
-        onClick={() => task.status === "completed" ? onReopen(task) : onComplete(task)}
-      >{task.status === "completed" ? "✓" : ""}</button>
+        className={`task-check ${isContainer ? "part-progress-check" : ""}`}
+        aria-label={isContainer ? `View ${task.title} parts` : item.status === "completed" ? `Reopen ${part?.title || task.title}` : `Complete ${part?.title || task.title}`}
+        onClick={() => isContainer ? onEdit(task) : item.status === "completed" ? onReopen(item) : onComplete(item)}
+      >{isContainer ? `${completedParts}/${task.parts.length}` : item.status === "completed" ? "✓" : ""}</button>
       <button className="task-main" onClick={() => onEdit(task)}>
         <strong>{task.title}</strong>
-        <small>
-          {task.status === "completed" ? `${formatMinutes(task.actualMinutes)} actual` : `${formatMinutes(task.estimateMinutes)} estimated`}
-          {task.notes ? ` · ${task.notes}` : ""}
-        </small>
+        <small>{detail}</small>
       </button>
       <div className="task-labels">
         <span className={`priority-badge priority-${normalizedPriority(task.priority)}`} title={`${PRIORITY_DEFS.find((item) => item.value === normalizedPriority(task.priority))?.label || "Medium Priority"} task`}>{priorityShortLabel(task.priority)}</span>
+        {task.parts.length > 0 && <span className="parts-badge">{completedParts}/{task.parts.length} parts</span>}
         {task.kpiCode && <span className={`task-kpi ${KPI_DEFS.find((item) => item.code === task.kpiCode)?.tone || "green"}`}>{task.kpiCode}{task.kpiUnits > 1 ? ` ×${task.kpiUnits}` : ""}</span>}
       </div>
-      {onMove && task.status !== "completed" && <button className="pill-action" onClick={() => onMove(task)}>Schedule</button>}
+      {onMove && item.status !== "completed" && <button className="pill-action" onClick={() => onMove(task)}>{task.parts.length ? "Plan parts" : "Schedule"}</button>}
       <button className="edit-dot" onClick={() => onEdit(task)} aria-label={`Edit ${task.title}`}>•••</button>
     </div>
   );
@@ -185,7 +262,7 @@ export default function Dashboard() {
   const [toast, setToast] = useState("");
   const [mobileNav, setMobileNav] = useState(false);
   const [taskDraft, setTaskDraft] = useState<TaskDraft | null>(null);
-  const [completing, setCompleting] = useState<Task | null>(null);
+  const [completing, setCompleting] = useState<WorkItem | null>(null);
   const [completionActual, setCompletionActual] = useState(30);
   const [completionReason, setCompletionReason] = useState("");
   const [assigning, setAssigning] = useState<Task | null>(null);
@@ -270,12 +347,14 @@ export default function Dashboard() {
     }
   }, [loadDashboard]);
 
-  const todayTasks = useMemo(() => tasks.filter((task) => task.scheduledDate === today).sort(sortTasksByPriority), [tasks, today]);
-  const backlog = useMemo(() => tasks.filter((task) => task.status === "backlog").sort(sortTasksByPriority), [tasks]);
-  const completedToday = todayTasks.filter((task) => task.status === "completed").length;
-  const plannedToday = todayTasks.reduce((sum, task) => sum + task.estimateMinutes, 0);
-  const remainingTodayTasks = useMemo(() => todayTasks.filter((task) => task.status !== "completed"), [todayTasks]);
-  const remainingTodayMinutes = remainingTodayTasks.reduce((sum, task) => sum + task.estimateMinutes, 0);
+  const todayTasks = useMemo(() => workItemsForDate(tasks, today), [tasks, today]);
+  const backlog = useMemo(() => tasks.filter((task) => task.parts.length
+    ? task.parts.some((part) => part.status !== "completed" && !part.scheduledDate)
+    : task.status === "backlog").sort(sortTasksByPriority), [tasks]);
+  const completedToday = todayTasks.filter((item) => item.status === "completed").length;
+  const plannedToday = todayTasks.reduce((sum, item) => sum + item.estimateMinutes, 0);
+  const remainingTodayTasks = useMemo(() => todayTasks.filter((item) => item.status !== "completed"), [todayTasks]);
+  const remainingTodayMinutes = remainingTodayTasks.reduce((sum, item) => sum + item.estimateMinutes, 0);
   const weekStart = useMemo(() => startOfWeek(fromDateKey(today)), [today]);
   const weeklyCompleted = useMemo(() => tasks.filter((task) => task.status === "completed" && task.completedAt && new Date(task.completedAt) >= weekStart), [tasks, weekStart]);
   const weeklyTotals = useMemo(() => Object.fromEntries(KPI_DEFS.map((kpi) => [kpi.code, weeklyCompleted.filter((task) => task.kpiCode === kpi.code).reduce((sum, task) => sum + task.kpiUnits, 0)])), [weeklyCompleted]);
@@ -287,27 +366,31 @@ export default function Dashboard() {
     const gridStart = addDays(first, -first.getDay());
     return Array.from({ length: 42 }, (_, index) => addDays(gridStart, index));
   }, [calendarCursor]);
-  const selectedTasks = tasks.filter((task) => task.scheduledDate === selectedDate).sort(sortTasksByPriority);
+  const selectedTasks = workItemsForDate(tasks, selectedDate);
+
+  const completedWorkItems = useMemo(() => tasks.flatMap((task) => task.parts.length
+    ? task.parts.filter((part) => part.status === "completed").map((part) => partWorkItem(task, part))
+    : task.status === "completed" ? [taskWorkItem(task)] : []), [tasks]);
 
   const reportConfig = reportRange === "7D" ? { days: 7, bucket: 1 } : reportRange === "4W" ? { days: 28, bucket: 7 } : { days: 84, bucket: 7 };
   const reportStart = useMemo(() => addDays(fromDateKey(today), -(reportConfig.days - 1)), [today, reportConfig.days]);
-  const rangeTasks = tasks.filter((task) => task.status === "completed" && task.completedAt && new Date(task.completedAt) >= reportStart);
+  const rangeTasks = completedWorkItems.filter((item) => item.completedAt && new Date(item.completedAt) >= reportStart);
   const chartBars = useMemo(() => {
     const bars = [];
     for (let offset = 0; offset < reportConfig.days; offset += reportConfig.bucket) {
       const start = addDays(reportStart, offset);
       const end = addDays(start, reportConfig.bucket);
-      const value = tasks.filter((task) => task.status === "completed" && task.completedAt && new Date(task.completedAt) >= start && new Date(task.completedAt) < end).length;
+      const value = completedWorkItems.filter((item) => item.completedAt && new Date(item.completedAt) >= start && new Date(item.completedAt) < end).length;
       bars.push({ label: reportConfig.bucket === 1 ? start.toLocaleDateString("en-CA", { weekday: "short" }).slice(0, 2) : start.toLocaleDateString("en-CA", { month: "short", day: "numeric" }), value });
     }
     return bars;
-  }, [reportConfig.bucket, reportConfig.days, reportStart, tasks]);
+  }, [completedWorkItems, reportConfig.bucket, reportConfig.days, reportStart]);
   const chartMax = Math.max(1, ...chartBars.map((bar) => bar.value));
-  const rangePlanned = rangeTasks.reduce((sum, task) => sum + task.estimateMinutes, 0);
-  const rangeActual = rangeTasks.reduce((sum, task) => sum + (task.actualMinutes || 0), 0);
-  const estimateAccuracy = rangeTasks.length ? Math.max(0, Math.round(rangeTasks.reduce((sum, task) => {
-    const actual = task.actualMinutes || task.estimateMinutes;
-    return sum + Math.max(0, 1 - Math.abs(actual - task.estimateMinutes) / task.estimateMinutes);
+  const rangePlanned = rangeTasks.reduce((sum, item) => sum + item.estimateMinutes, 0);
+  const rangeActual = rangeTasks.reduce((sum, item) => sum + (item.actualMinutes || 0), 0);
+  const estimateAccuracy = rangeTasks.length ? Math.max(0, Math.round(rangeTasks.reduce((sum, item) => {
+    const actual = item.actualMinutes || item.estimateMinutes;
+    return sum + Math.max(0, 1 - Math.abs(actual - item.estimateMinutes) / item.estimateMinutes);
   }, 0) / rangeTasks.length * 100)) : 0;
 
   function navigate(next: View) {
@@ -316,7 +399,7 @@ export default function Dashboard() {
   }
 
   function openNewTask(date: string | null = today) {
-    setTaskDraft({ ...emptyDraft, scheduledDate: date || "" });
+    setTaskDraft({ ...emptyDraft, scheduledDate: date || "", parts: [] });
   }
 
   function openEditTask(task: Task) {
@@ -329,7 +412,42 @@ export default function Dashboard() {
       kpiCode: task.kpiCode || "",
       kpiUnits: task.kpiUnits,
       priority: normalizedPriority(task.priority),
+      parts: task.parts.map((part) => ({
+        id: part.id,
+        title: part.title,
+        scheduledDate: part.scheduledDate || "",
+        estimateMinutes: part.estimateMinutes,
+        status: part.status,
+        actualMinutes: part.actualMinutes,
+      })),
     });
+  }
+
+  function setPartCount(count: number) {
+    if (!taskDraft) return;
+    if (!count) {
+      if (taskDraft.parts.some((part) => part.status === "completed")) {
+        setToast("Reopen completed parts before returning this to a single-session task.");
+        return;
+      }
+      setTaskDraft({ ...taskDraft, parts: [] });
+      return;
+    }
+    const next = Array.from({ length: count }, (_, index) => taskDraft.parts[index] || {
+      title: `Part ${index + 1}`,
+      scheduledDate: index === 0 ? taskDraft.scheduledDate : "",
+      estimateMinutes: Math.max(1, Math.round(taskDraft.estimateMinutes / count)),
+    });
+    if (taskDraft.parts.slice(count).some((part) => part.status === "completed")) {
+      setToast("Reopen the completed part before removing it from this plan.");
+      return;
+    }
+    setTaskDraft({ ...taskDraft, parts: next });
+  }
+
+  function updateDraftPart(index: number, changes: Partial<TaskDraft["parts"][number]>) {
+    if (!taskDraft) return;
+    setTaskDraft({ ...taskDraft, parts: taskDraft.parts.map((part, partIndex) => partIndex === index ? { ...part, ...changes } : part) });
   }
 
   async function saveTask(event: FormEvent<HTMLFormElement>) {
@@ -340,20 +458,26 @@ export default function Dashboard() {
       ...taskDraft,
       scheduledDate: taskDraft.scheduledDate || null,
       kpiCode: taskDraft.kpiCode || null,
+      parts: taskDraft.parts.map((part) => ({ ...part, scheduledDate: part.scheduledDate || null })),
     }, taskDraft.id ? "Task updated." : taskDraft.scheduledDate ? "Task added to your plan." : "Task captured in your brain dump.");
     if (ok) setTaskDraft(null);
   }
 
-  function openCompletion(task: Task) {
-    setCompleting(task);
-    setCompletionActual(task.estimateMinutes);
+  function openCompletion(item: WorkItem) {
+    setCompleting(item);
+    setCompletionActual(item.estimateMinutes);
     setCompletionReason("");
   }
 
   async function completeTask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!completing) return;
-    const ok = await request({ action: "complete_task", id: completing.id, actualMinutes: completionActual, discrepancyReason: completionReason }, "Task completed and logged.");
+    const ok = await request({
+      action: completing.part ? "complete_part" : "complete_task",
+      id: completing.part?.id || completing.task.id,
+      actualMinutes: completionActual,
+      discrepancyReason: completionReason,
+    }, completing.part ? "Task part completed and counted as a successful submission." : "Task completed and logged.");
     if (ok) setCompleting(null);
   }
 
@@ -376,7 +500,7 @@ export default function Dashboard() {
   const taskCallbacks = {
     onComplete: openCompletion,
     onEdit: openEditTask,
-    onReopen: (task: Task) => { void request({ action: "reopen_task", id: task.id }, "Task reopened."); },
+    onReopen: (item: WorkItem) => { void request({ action: item.part ? "reopen_part" : "reopen_task", id: item.part?.id || item.task.id }, item.part ? "Task part reopened." : "Task reopened."); },
   };
 
   return (
@@ -415,11 +539,11 @@ export default function Dashboard() {
             </section>
 
             <section className="today-card">
-              <div className="section-heading"><div><span className="eyebrow">TODAY'S PLAN</span><h2>{todayTasks.length} {todayTasks.length === 1 ? "task" : "tasks"} · {formatMinutes(plannedToday)} planned</h2></div><span className="completion-ring" style={{ background: `conic-gradient(#3fa670 ${todayTasks.length ? completedToday / todayTasks.length * 360 : 0}deg,#def0e4 0)` }}><i>{completedToday}/{todayTasks.length}</i></span></div>
+              <div className="section-heading"><div><span className="eyebrow">TODAY'S PLAN</span><h2>{todayTasks.length} scheduled {todayTasks.length === 1 ? "item" : "items"} · {formatMinutes(plannedToday)} planned</h2></div><span className="completion-ring" style={{ background: `conic-gradient(#3fa670 ${todayTasks.length ? completedToday / todayTasks.length * 360 : 0}deg,#def0e4 0)` }}><i>{completedToday}/{todayTasks.length}</i></span></div>
               <div className="task-list">
                 {loading && <><div className="task-skeleton" /><div className="task-skeleton" /><div className="task-skeleton" /></>}
                 {!loading && !todayTasks.length && <div className="empty-state"><span>☀</span><strong>Your day is clear.</strong><p>Add a focused task or pull one in from the brain dump.</p></div>}
-                {todayTasks.map((task) => <TaskRow key={task.id} task={task} {...taskCallbacks} />)}
+                {todayTasks.map((item) => <TaskRow key={item.key} item={item} {...taskCallbacks} />)}
               </div>
               <button className="add-row" onClick={() => openNewTask(today)}>＋ Add another task</button>
               {!!todayTasks.length && <div className="day-close"><div><strong>Ready to wrap up?</strong><small>Save today’s results and return unfinished work to your brain dump.</small></div><button onClick={() => void generateLog()}>Generate daily log</button></div>}
@@ -427,7 +551,7 @@ export default function Dashboard() {
           </div>
 
           <aside className="right-rail">
-            <section className="focus-card"><span className="eyebrow">TODAY'S FOCUS</span><strong>{formatMinutes(remainingTodayMinutes)}</strong><p>{remainingTodayTasks.length ? `Estimated across ${remainingTodayTasks.length} unfinished ${remainingTodayTasks.length === 1 ? "task" : "tasks"}` : todayTasks.length ? "All planned work is complete" : "No work is scheduled yet"}</p><div className="focus-progress"><span>{completedToday}/{todayTasks.length} complete</span><b>{todayTasks.length ? Math.round(completedToday / todayTasks.length * 100) : 0}%</b></div><div className="focus-bars">{remainingTodayTasks.slice(0, 5).map((task) => <i key={task.id} style={{ height: `${Math.max(20, Math.min(100, task.estimateMinutes))}%` }} />)}{!remainingTodayTasks.length && <><i /><i /><i /><i /><i /></>}</div></section>
+            <section className="focus-card"><span className="eyebrow">TODAY'S FOCUS</span><strong>{formatMinutes(remainingTodayMinutes)}</strong><p>{remainingTodayTasks.length ? `Estimated across ${remainingTodayTasks.length} unfinished ${remainingTodayTasks.length === 1 ? "work item" : "work items"}` : todayTasks.length ? "All planned work is complete" : "No work is scheduled yet"}</p><div className="focus-progress"><span>{completedToday}/{todayTasks.length} complete</span><b>{todayTasks.length ? Math.round(completedToday / todayTasks.length * 100) : 0}%</b></div><div className="focus-bars">{remainingTodayTasks.slice(0, 5).map((item) => <i key={item.key} style={{ height: `${Math.max(20, Math.min(100, item.estimateMinutes))}%` }} />)}{!remainingTodayTasks.length && <><i /><i /><i /><i /><i /></>}</div></section>
             <section className="channels-card"><div className="section-heading"><h3>Active channels</h3><b>{activeChannels.length}</b></div><p>{channels.length - activeChannels.length} channel{channels.length - activeChannels.length === 1 ? "" : "s"} available to activate</p><div className="channel-row">{activeChannels.map((channel) => <span title={channel.name} key={channel.id}>{channel.shortLabel}</span>)}</div><button className="manage-link" onClick={() => setChannelEditor(true)}>Manage channels →</button></section>
             <section className="dump-card"><span className="eyebrow">BRAIN DUMP</span><h3>Nothing gets lost.</h3><p>{backlog.length} unplanned {backlog.length === 1 ? "task is" : "tasks are"} ready when you are.</p><button onClick={() => navigate("brain")}>Open brain dump <span>→</span></button></section>
           </aside>
@@ -441,25 +565,25 @@ export default function Dashboard() {
               <div className="weekday-row">{"SMTWTFS".split("").map((day, index) => <span key={`${day}-${index}`}>{day}</span>)}</div>
               <div className="calendar-grid">{calendarDays.map((day) => {
                 const key = toDateKey(day);
-                const dayTasks = tasks.filter((task) => task.scheduledDate === key);
-                const done = dayTasks.filter((task) => task.status === "completed").length;
-                return <button key={key} className={`${day.getMonth() !== calendarCursor.getMonth() ? "outside" : ""} ${key === today ? "today" : ""} ${key === selectedDate ? "selected" : ""}`} onClick={() => setSelectedDate(key)}><span>{day.getDate()}</span>{dayTasks.length > 0 && <small>{done}/{dayTasks.length}</small>}<i>{dayTasks.slice(0, 3).map((task) => <b className={task.status === "completed" ? "complete" : ""} key={task.id} />)}</i></button>;
+                const dayTasks = workItemsForDate(tasks, key);
+                const done = dayTasks.filter((item) => item.status === "completed").length;
+                return <button key={key} className={`${day.getMonth() !== calendarCursor.getMonth() ? "outside" : ""} ${key === today ? "today" : ""} ${key === selectedDate ? "selected" : ""}`} onClick={() => setSelectedDate(key)}><span>{day.getDate()}</span>{dayTasks.length > 0 && <small>{done}/{dayTasks.length}</small>}<i>{dayTasks.slice(0, 3).map((item) => <b className={item.status === "completed" ? "complete" : ""} key={item.key} />)}</i></button>;
               })}</div>
             </div>
-            <aside className="day-plan-card"><div className="section-heading"><div><span className="eyebrow">SELECTED DAY</span><h2>{formatDay(selectedDate)}</h2></div><button className="round-add" onClick={() => openNewTask(selectedDate)}>＋</button></div><div className="day-plan-list">{!selectedTasks.length && <div className="small-empty"><strong>No tasks yet</strong><p>Plan this day now, or schedule something from your brain dump.</p></div>}{selectedTasks.map((task) => <TaskRow compact key={task.id} task={task} {...taskCallbacks} />)}</div>{selectedDate < today && selectedTasks.length > 0 && <button className="log-day-button" onClick={() => void generateLog(selectedDate)}>Generate this day’s log</button>}</aside>
+            <aside className="day-plan-card"><div className="section-heading"><div><span className="eyebrow">SELECTED DAY</span><h2>{formatDay(selectedDate)}</h2></div><button className="round-add" onClick={() => openNewTask(selectedDate)}>＋</button></div><div className="day-plan-list">{!selectedTasks.length && <div className="small-empty"><strong>No tasks yet</strong><p>Plan this day now, or schedule something from your brain dump.</p></div>}{selectedTasks.map((item) => <TaskRow compact key={item.key} item={item} {...taskCallbacks} />)}</div>{selectedDate < today && selectedTasks.length > 0 && <button className="log-day-button" onClick={() => void generateLog(selectedDate)}>Generate this day’s log</button>}</aside>
           </div>
         </section>}
 
         {view === "brain" && <section className="page-view view-enter">
           <div className="page-heading"><div><span className="eyebrow">ALWAYS AVAILABLE</span><h2>Brain dump</h2><p>Capture first. Decide when it belongs on your schedule later.</p></div><button className="secondary-button" onClick={() => openNewTask(null)}>＋ Capture a task</button></div>
-          <div className="brain-layout"><div className="brain-card"><div className="brain-summary"><div><strong>{backlog.length}</strong><span>Unscheduled tasks</span></div><p>Choose “Schedule” on any item to give it a home on your calendar.</p></div><div className="brain-list">{!backlog.length && <div className="empty-state"><span>✓</span><strong>Your mind is clear.</strong><p>Everything has a place—or it’s already done.</p></div>}{backlog.map((task) => <TaskRow key={task.id} task={task} {...taskCallbacks} onMove={(item) => { setAssigning(item); setAssignDate(today); }} />)}</div></div><aside className="capture-note"><span>◇</span><h3>A softer place to start</h3><p>Not every idea needs a date right away. Capture it here, then pull it into a day when its priority becomes clear.</p><button onClick={() => openNewTask(null)}>Quick capture</button></aside></div>
+          <div className="brain-layout"><div className="brain-card"><div className="brain-summary"><div><strong>{backlog.length}</strong><span>Unscheduled tasks</span></div><p>Choose “Schedule” on any item to give it a home on your calendar.</p></div><div className="brain-list">{!backlog.length && <div className="empty-state"><span>✓</span><strong>Your mind is clear.</strong><p>Everything has a place—or it’s already done.</p></div>}{backlog.map((task) => <TaskRow key={task.id} item={taskWorkItem(task)} {...taskCallbacks} onMove={(item) => { if (item.parts.length) openEditTask(item); else { setAssigning(item); setAssignDate(today); } }} />)}</div></div><aside className="capture-note"><span>◇</span><h3>A softer place to start</h3><p>Not every idea needs a date right away. Capture it here, then pull it into a day when its priority becomes clear.</p><button onClick={() => openNewTask(null)}>Quick capture</button></aside></div>
         </section>}
 
         {view === "reports" && <section className="page-view view-enter">
           <div className="page-heading report-heading"><div><span className="eyebrow">PERFORMANCE</span><h2>Productivity reports</h2><p>See output, focus, and estimation quality across different time horizons.</p></div><div className="range-toggle">{(["7D", "4W", "12W"] as Range[]).map((range) => <button className={reportRange === range ? "active" : ""} key={range} onClick={() => setReportRange(range)}>{range}</button>)}</div></div>
-          <div className="report-summary"><article><span>Tasks completed</span><strong>{rangeTasks.length}</strong><small>in this period</small></article><article><span>Focused time</span><strong>{formatMinutes(rangeActual)}</strong><small>{formatMinutes(rangePlanned)} planned</small></article><article><span>Estimate accuracy</span><strong>{estimateAccuracy}%</strong><small>{rangeActual <= rangePlanned ? "At or under plan" : `${formatMinutes(rangeActual - rangePlanned)} over plan`}</small></article><article><span>Active channels</span><strong>{activeChannels.length}</strong><small>of {channels.length} available</small></article></div>
+          <div className="report-summary"><article><span>Successful submissions</span><strong>{rangeTasks.length}</strong><small>tasks and completed parts</small></article><article><span>Focused time</span><strong>{formatMinutes(rangeActual)}</strong><small>{formatMinutes(rangePlanned)} planned</small></article><article><span>Estimate accuracy</span><strong>{estimateAccuracy}%</strong><small>{rangeActual <= rangePlanned ? "At or under plan" : `${formatMinutes(rangeActual - rangePlanned)} over plan`}</small></article><article><span>Active channels</span><strong>{activeChannels.length}</strong><small>of {channels.length} available</small></article></div>
           <div className="report-grid"><section className="chart-card"><div className="section-heading"><div><span className="eyebrow">OUTPUT TREND</span><h2>Completed tasks</h2></div><span className="legend"><i /> Completions</span></div><div className="bar-chart">{chartBars.map((bar) => <div className="chart-column" key={bar.label}><span>{bar.value || ""}</span><div><i style={{ height: `${bar.value ? Math.max(12, bar.value / chartMax * 100) : 4}%` }} /></div><small>{bar.label}</small></div>)}</div></section><section className="accuracy-card"><span className="eyebrow">PLANNING SIGNAL</span><div className="accuracy-ring" style={{ background: `conic-gradient(#399d68 ${estimateAccuracy * 3.6}deg,#e6efe9 0)` }}><i><strong>{estimateAccuracy}%</strong><small>accurate</small></i></div><h3>Your estimates are learning.</h3><p>Use discrepancy notes to spot repeat blockers and make tomorrow’s plan more realistic.</p></section></div>
-          <section className="kpi-breakdown"><div className="section-heading"><div><span className="eyebrow">KPI CONTRIBUTION</span><h2>Work tied to department outcomes</h2></div><small>{reportRange} view</small></div><div className="kpi-report-grid">{KPI_DEFS.map((kpi) => { const value = rangeTasks.filter((task) => task.kpiCode === kpi.code).reduce((sum, task) => sum + task.kpiUnits, 0); const max = Math.max(1, ...KPI_DEFS.map((item) => rangeTasks.filter((task) => task.kpiCode === item.code).reduce((sum, task) => sum + task.kpiUnits, 0))); return <article key={kpi.code}><div><span className={`kpi-code ${kpi.tone}`}>{kpi.code}</span><strong>{value}</strong></div><p>{kpi.label}</p><div className="report-progress"><i className={kpi.tone} style={{ width: `${value / max * 100}%` }} /></div></article>; })}</div></section>
+          <section className="kpi-breakdown"><div className="section-heading"><div><span className="eyebrow">KPI CONTRIBUTION</span><h2>Work tied to department outcomes</h2></div><small>{reportRange} view</small></div><div className="kpi-report-grid">{KPI_DEFS.map((kpi) => { const completedParents = tasks.filter((task) => task.status === "completed" && task.completedAt && new Date(task.completedAt) >= reportStart); const value = completedParents.filter((task) => task.kpiCode === kpi.code).reduce((sum, task) => sum + task.kpiUnits, 0); const max = Math.max(1, ...KPI_DEFS.map((item) => completedParents.filter((task) => task.kpiCode === item.code).reduce((sum, task) => sum + task.kpiUnits, 0))); return <article key={kpi.code}><div><span className={`kpi-code ${kpi.tone}`}>{kpi.code}</span><strong>{value}</strong></div><p>{kpi.label}</p><div className="report-progress"><i className={kpi.tone} style={{ width: `${value / max * 100}%` }} /></div></article>; })}</div></section>
         </section>}
 
         {view === "logs" && <section className="page-view view-enter">
@@ -468,9 +592,31 @@ export default function Dashboard() {
         </section>}
       </section>
 
-      {taskDraft && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setTaskDraft(null); }}><form className="modal" onSubmit={saveTask}><div className="modal-header"><div><span className="eyebrow">{taskDraft.id ? "EDIT TASK" : "NEW TASK"}</span><h2>{taskDraft.id ? "Refine the details" : "What needs doing?"}</h2></div><button type="button" onClick={() => setTaskDraft(null)} aria-label="Close">×</button></div><label>Task name<input autoFocus required value={taskDraft.title} onChange={(event) => setTaskDraft({ ...taskDraft, title: event.target.value })} placeholder="e.g. Publish customer story carousel" /></label><label>Notes<textarea value={taskDraft.notes} onChange={(event) => setTaskDraft({ ...taskDraft, notes: event.target.value })} placeholder="Context, links, or a clear definition of done" /></label><div className="field-grid"><label>Scheduled day<input type="date" value={taskDraft.scheduledDate} onChange={(event) => setTaskDraft({ ...taskDraft, scheduledDate: event.target.value })} /><small>Leave blank for brain dump</small></label><label>Estimated minutes<input type="number" min="1" max="1440" value={taskDraft.estimateMinutes} onChange={(event) => setTaskDraft({ ...taskDraft, estimateMinutes: Number(event.target.value) })} /></label></div><div className="field-grid field-grid-three"><label>Priority<select value={taskDraft.priority} onChange={(event) => setTaskDraft({ ...taskDraft, priority: event.target.value as Priority })}>{PRIORITY_DEFS.map((priority) => <option key={priority.value} value={priority.value}>{priority.label}</option>)}</select></label><label>KPI link<select value={taskDraft.kpiCode} onChange={(event) => setTaskDraft({ ...taskDraft, kpiCode: event.target.value })}><option value="">No KPI</option>{KPI_DEFS.map((kpi) => <option key={kpi.code} value={kpi.code}>{kpi.code} · {kpi.label}</option>)}</select></label><label>KPI units<input type="number" min="1" max="100" disabled={!taskDraft.kpiCode} value={taskDraft.kpiUnits} onChange={(event) => setTaskDraft({ ...taskDraft, kpiUnits: Number(event.target.value) })} /></label></div><div className="modal-actions">{taskDraft.id && <button type="button" className="danger-link" disabled={saving} onClick={() => void deleteTask()}>Delete task</button>}<button type="button" className="ghost-button" onClick={() => setTaskDraft(null)}>Cancel</button><button className="primary" disabled={saving}>{saving ? "Saving…" : "Save task"}</button></div></form></div>}
+      {taskDraft && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setTaskDraft(null); }}>
+        <form className="modal task-editor-modal" onSubmit={saveTask}>
+          <div className="modal-header"><div><span className="eyebrow">{taskDraft.id ? "EDIT TASK" : "NEW TASK"}</span><h2>{taskDraft.id ? "Refine the details" : "What needs doing?"}</h2></div><button type="button" onClick={() => setTaskDraft(null)} aria-label="Close">×</button></div>
+          <label>Task name<input autoFocus required value={taskDraft.title} onChange={(event) => setTaskDraft({ ...taskDraft, title: event.target.value })} placeholder="e.g. Publish customer story carousel" /></label>
+          <label>Notes<textarea value={taskDraft.notes} onChange={(event) => setTaskDraft({ ...taskDraft, notes: event.target.value })} placeholder="Context, links, or a clear definition of done" /></label>
+          <label>Work plan<select value={taskDraft.parts.length} onChange={(event) => setPartCount(Number(event.target.value))}><option value={0}>Complete in one session</option><option value={2}>Split across 2 parts</option><option value={3}>Split across 3 parts</option></select><small>Each part can be scheduled and completed on a different day.</small></label>
+          {!taskDraft.parts.length && <div className="field-grid"><label>Scheduled day<input type="date" value={taskDraft.scheduledDate} onChange={(event) => setTaskDraft({ ...taskDraft, scheduledDate: event.target.value })} /><small>Leave blank for brain dump</small></label><label>Estimated minutes<input type="number" min="1" max="1440" value={taskDraft.estimateMinutes} onChange={(event) => setTaskDraft({ ...taskDraft, estimateMinutes: Number(event.target.value) })} /></label></div>}
+          {!!taskDraft.parts.length && <section className="split-planner">
+            <div className="split-planner-heading"><div><span className="eyebrow">PART SCHEDULE</span><strong>{taskDraft.parts.filter((part) => part.status === "completed").length}/{taskDraft.parts.length} complete</strong></div><b>{formatMinutes(taskDraft.parts.reduce((sum, part) => sum + part.estimateMinutes, 0))} total</b></div>
+            <div className="split-parts-list">{taskDraft.parts.map((part, index) => <article className={part.status === "completed" ? "part-editor is-complete" : "part-editor"} key={part.id || index}>
+              <div className="part-number">{part.status === "completed" ? "✓" : index + 1}</div>
+              <div className="part-fields">
+                <label>Part {index + 1} name<input required value={part.title} onChange={(event) => updateDraftPart(index, { title: event.target.value })} placeholder={`Part ${index + 1}`} /></label>
+                <div className="field-grid"><label>Execution day<input type="date" disabled={part.status === "completed"} value={part.scheduledDate} onChange={(event) => updateDraftPart(index, { scheduledDate: event.target.value })} /><small>{part.scheduledDate ? formatDay(part.scheduledDate) : "Unscheduled · stays in brain dump"}</small></label><label>Estimated minutes<input type="number" min="1" max="1440" disabled={part.status === "completed"} value={part.estimateMinutes} onChange={(event) => updateDraftPart(index, { estimateMinutes: Number(event.target.value) })} /></label></div>
+                {part.status === "completed" && <p className="part-success">Successful submission · {formatMinutes(part.actualMinutes ?? null)} actual</p>}
+              </div>
+            </article>)}</div>
+            <p className="split-kpi-note">Each finished part counts as a successful submission. KPI units are credited once, when the full task is complete.</p>
+          </section>}
+          <div className="field-grid field-grid-three"><label>Priority<select value={taskDraft.priority} onChange={(event) => setTaskDraft({ ...taskDraft, priority: event.target.value as Priority })}>{PRIORITY_DEFS.map((priority) => <option key={priority.value} value={priority.value}>{priority.label}</option>)}</select></label><label>KPI link<select value={taskDraft.kpiCode} onChange={(event) => setTaskDraft({ ...taskDraft, kpiCode: event.target.value })}><option value="">No KPI</option>{KPI_DEFS.map((kpi) => <option key={kpi.code} value={kpi.code}>{kpi.code} · {kpi.label}</option>)}</select></label><label>KPI units<input type="number" min="1" max="100" disabled={!taskDraft.kpiCode} value={taskDraft.kpiUnits} onChange={(event) => setTaskDraft({ ...taskDraft, kpiUnits: Number(event.target.value) })} /></label></div>
+          <div className="modal-actions">{taskDraft.id && <button type="button" className="danger-link" disabled={saving} onClick={() => void deleteTask()}>Delete task</button>}<button type="button" className="ghost-button" onClick={() => setTaskDraft(null)}>Cancel</button><button className="primary" disabled={saving}>{saving ? "Saving…" : "Save task"}</button></div>
+        </form>
+      </div>}
 
-      {completing && <div className="modal-backdrop" role="presentation"><form className="modal completion-modal" onSubmit={completeTask}><div className="modal-header"><div><span className="eyebrow">COMPLETE TASK</span><h2>{completing.title}</h2></div><button type="button" onClick={() => setCompleting(null)} aria-label="Close">×</button></div><div className="estimate-callout"><span>Original estimate</span><strong>{formatMinutes(completing.estimateMinutes)}</strong></div><label>Actual minutes<input autoFocus required type="number" min="1" max="1440" value={completionActual} onChange={(event) => setCompletionActual(Number(event.target.value))} /></label><label>What explains the difference? <small>{completionActual === completing.estimateMinutes ? "Optional when the estimate was exact" : "Required"}</small><textarea required={completionActual !== completing.estimateMinutes} value={completionReason} onChange={(event) => setCompletionReason(event.target.value)} placeholder="What changed, blocked, or accelerated the work?" /></label><div className="modal-actions"><button type="button" className="ghost-button" onClick={() => setCompleting(null)}>Not yet</button><button className="primary" disabled={saving}>{saving ? "Logging…" : "Finish & log"}</button></div></form></div>}
+      {completing && <div className="modal-backdrop" role="presentation"><form className="modal completion-modal" onSubmit={completeTask}><div className="modal-header"><div><span className="eyebrow">{completing.part ? `COMPLETE PART ${completing.part.sortOrder + 1} OF ${completing.task.parts.length}` : "COMPLETE TASK"}</span><h2>{completing.task.title}</h2>{completing.part && <p>{completing.part.title} · This counts as a successful submission.</p>}</div><button type="button" onClick={() => setCompleting(null)} aria-label="Close">×</button></div><div className="estimate-callout"><span>Original estimate</span><strong>{formatMinutes(completing.estimateMinutes)}</strong></div><label>Actual minutes<input autoFocus required type="number" min="1" max="1440" value={completionActual} onChange={(event) => setCompletionActual(Number(event.target.value))} /></label><label>What explains the difference? <small>{completionActual === completing.estimateMinutes ? "Optional when the estimate was exact" : "Required"}</small><textarea required={completionActual !== completing.estimateMinutes} value={completionReason} onChange={(event) => setCompletionReason(event.target.value)} placeholder="What changed, blocked, or accelerated the work?" /></label><div className="modal-actions"><button type="button" className="ghost-button" onClick={() => setCompleting(null)}>Not yet</button><button className="primary" disabled={saving}>{saving ? "Logging…" : completing.part ? "Complete part" : "Finish & log"}</button></div></form></div>}
 
       {assigning && <div className="modal-backdrop" role="presentation"><form className="modal mini-modal" onSubmit={async (event) => { event.preventDefault(); const ok = await request({ action: "assign_task", id: assigning.id, scheduledDate: assignDate }, `Scheduled for ${formatDay(assignDate)}.`); if (ok) setAssigning(null); }}><div className="modal-header"><div><span className="eyebrow">SCHEDULE TASK</span><h2>{assigning.title}</h2></div><button type="button" onClick={() => setAssigning(null)} aria-label="Close">×</button></div><label>Choose a day<input type="date" required value={assignDate} onChange={(event) => setAssignDate(event.target.value)} /></label><div className="modal-actions"><button type="button" className="ghost-button" onClick={() => setAssigning(null)}>Cancel</button><button className="primary" disabled={saving}>Add to day</button></div></form></div>}
 

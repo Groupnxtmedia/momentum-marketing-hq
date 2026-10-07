@@ -27,6 +27,29 @@ export const tasks = sqliteTable(
   ],
 );
 
+export const taskParts = sqliteTable(
+  "task_parts",
+  {
+    id: text("id").primaryKey(),
+    taskId: text("task_id").notNull().references(() => tasks.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    scheduledDate: text("scheduled_date"),
+    status: text("status").notNull().default("backlog"),
+    estimateMinutes: integer("estimate_minutes").notNull().default(30),
+    actualMinutes: integer("actual_minutes"),
+    discrepancyReason: text("discrepancy_reason").notNull().default(""),
+    sortOrder: integer("sort_order").notNull().default(0),
+    completedAt: text("completed_at"),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [
+    index("idx_task_parts_task_order").on(table.taskId, table.sortOrder),
+    index("idx_task_parts_scheduled_status").on(table.scheduledDate, table.status),
+    index("idx_task_parts_completed_at").on(table.completedAt),
+  ],
+);
+
 export const dailyLogs = sqliteTable(
   "daily_logs",
   {
