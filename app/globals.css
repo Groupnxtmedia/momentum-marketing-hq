@@ -123,6 +123,29 @@ h1,h2,h3,p { margin:0; } h1 { margin-top:5px; font-size:28px; letter-spacing:-.0
 .part-fields .field-grid { gap:9px; margin-top:9px; }
 .part-success { margin-top:9px; color:#347d55; font-size:9px; font-weight:800; }
 .split-kpi-note { padding-top:10px; border-top:1px solid #dce8df; color:#6d7e73; font-size:9px; line-height:1.5; }
+.rich-notes-field { display:grid; gap:7px; margin-top:15px; }
+.rich-notes-label { display:flex; align-items:baseline; justify-content:space-between; gap:14px; color:#59685f; font-size:10px; font-weight:800; }
+.rich-notes-label small { color:#97a29b; font-size:8px; font-weight:500; text-align:right; }
+.rich-notes { overflow:hidden; border:1px solid #dbe6de; border-radius:12px; background:#fbfdfb; transition:border-color .18s,box-shadow .18s; }
+.rich-notes:focus-within { border-color:#67ae83; box-shadow:0 0 0 3px rgba(76,165,111,.1); }
+.notes-toolbar { min-height:41px; display:flex; align-items:center; gap:4px; padding:5px 6px; border-bottom:1px solid #e3ebe5; background:#f5f9f6; }
+.notes-toolbar button { min-width:30px; height:30px; display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:0 8px; cursor:pointer; border:1px solid transparent; border-radius:8px; color:#52635a; background:transparent; font:inherit; font-size:10px; font-weight:800; }
+.notes-toolbar button:hover,.notes-toolbar button:focus-visible { outline:none; border-color:#d1e2d6; color:#2e7650; background:#fff; }
+.notes-toolbar .format-bold { font-weight:950; }
+.notes-toolbar .format-italic { font-family:Georgia,serif; font-style:italic; }
+.notes-toolbar .format-underline { text-decoration:underline; }
+.notes-toolbar .format-strike { text-decoration:line-through; }
+.notes-toolbar .format-list b { color:#3d9262; font-size:12px; }
+.toolbar-divider { width:1px; height:19px; margin:0 2px; background:#dce6df; }
+.notes-toolbar .notes-export { min-width:55px; margin-left:auto; color:#347b55; border-color:#d8e7dd; background:#fff; }
+.rich-notes-editor { width:100%; min-height:118px; max-height:260px; overflow:auto; padding:12px 13px; outline:none; color:#27362d; font-size:12px; font-weight:400; line-height:1.55; white-space:pre-wrap; }
+.rich-notes-editor:empty::before { color:#9aa69f; content:attr(data-placeholder); pointer-events:none; }
+.rich-notes-editor ul,.rich-notes-editor ol { margin:5px 0 5px 21px; padding:0; }
+.rich-notes-editor li { margin:3px 0; }
+.note-check-item { min-height:25px; padding:2px 0; }
+.note-check-toggle { width:19px; height:19px; display:inline-grid; place-items:center; cursor:pointer; border-radius:6px; color:#3b8f60; font-size:15px; line-height:1; vertical-align:-3px; user-select:none; }
+.note-check-toggle:hover,.note-check-toggle:focus { outline:none; background:#e6f3ea; }
+.note-check-item.is-checked .note-check-text { color:#8a978f; text-decoration:line-through; }
 .toast { position:fixed; z-index:120; right:25px; bottom:25px; max-width:380px; padding:13px 17px; border-radius:13px; color:#fff; background:#254e37; box-shadow:0 15px 35px rgba(21,58,35,.25); font-size:11px; font-weight:700; animation:toastIn .25s ease; }
 @keyframes fadeIn { from { opacity:0; } } @keyframes toastIn { from { opacity:0; transform:translateY(8px); } }
 
@@ -257,6 +280,22 @@ html[data-momentum-theme="dark"] .part-editor.is-complete { border-color:#376348
 html[data-momentum-theme="dark"] .split-planner-heading > b,
 html[data-momentum-theme="dark"] .part-success { color:#83cea1; }
 html[data-momentum-theme="dark"] .split-kpi-note { color:#8fa098; border-color:#2e4135; }
+html[data-momentum-theme="dark"] .rich-notes-label { color:#c4d0c8; }
+html[data-momentum-theme="dark"] .rich-notes-label small { color:#829188; }
+html[data-momentum-theme="dark"] .rich-notes { border-color:#293930; background:#0d1510; }
+html[data-momentum-theme="dark"] .rich-notes:focus-within { border-color:#4d9268; box-shadow:0 0 0 3px rgba(76,165,111,.12); }
+html[data-momentum-theme="dark"] .notes-toolbar { border-color:#293930; background:#121c16; }
+html[data-momentum-theme="dark"] .notes-toolbar button { color:#b7c5bc; }
+html[data-momentum-theme="dark"] .notes-toolbar button:hover,
+html[data-momentum-theme="dark"] .notes-toolbar button:focus-visible,
+html[data-momentum-theme="dark"] .notes-toolbar .notes-export { color:#80cba0; border-color:#30483a; background:#17231b; }
+html[data-momentum-theme="dark"] .toolbar-divider { background:#304037; }
+html[data-momentum-theme="dark"] .rich-notes-editor { color:#e5f0e9; }
+html[data-momentum-theme="dark"] .rich-notes-editor:empty::before { color:#66766d; }
+html[data-momentum-theme="dark"] .note-check-toggle { color:#78cc9b; }
+html[data-momentum-theme="dark"] .note-check-toggle:hover,
+html[data-momentum-theme="dark"] .note-check-toggle:focus { background:#193021; }
+html[data-momentum-theme="dark"] .note-check-item.is-checked .note-check-text { color:#718077; }
 
 @media(max-width:1100px){
   .calendar-layout{grid-template-columns:1fr}.day-plan-card{min-height:auto}.brain-layout{grid-template-columns:1fr}.capture-note{display:grid;grid-template-columns:auto 1fr;column-gap:16px}.capture-note>span{grid-row:1/4}.capture-note h3{margin:0}.capture-note button{grid-column:2;width:max-content;padding-inline:17px}.report-summary{grid-template-columns:repeat(2,1fr)}.report-grid{grid-template-columns:1fr}.accuracy-card{display:grid;grid-template-columns:140px 1fr;grid-template-rows:auto auto 1fr;text-align:left}.accuracy-card>.eyebrow{grid-column:1/3}.accuracy-ring{grid-row:2/4;margin:14px 0}.accuracy-card h3{align-self:end}.accuracy-card p{max-width:380px}.kpi-report-grid{grid-template-columns:repeat(3,1fr)}
@@ -266,6 +305,7 @@ html[data-momentum-theme="dark"] .split-kpi-note { color:#8fa098; border-color:#
   .live-task-pill.compact{grid-template-columns:25px minmax(0,1fr) auto}
   .field-grid-three{grid-template-columns:minmax(0,1fr)}
   .task-labels{max-width:106px}
+  .rich-notes-label{align-items:flex-start;flex-direction:column;gap:3px}.rich-notes-label small{text-align:left}.notes-toolbar{flex-wrap:wrap}.notes-toolbar .notes-export{margin-left:0}.rich-notes-editor{min-height:145px}
 }
 @media(max-width:760px){
   html,body{width:100%;max-width:100%;min-width:0;overflow-x:hidden}

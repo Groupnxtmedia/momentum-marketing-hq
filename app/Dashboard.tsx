@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { ClipboardEvent as ReactClipboardEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 type View = "today" | "calendar" | "brain" | "reports" | "logs";
 type Range = "7D" | "4W" | "12W";
@@ -123,6 +123,234 @@ const emptyDraft: TaskDraft = {
   parts: [],
 };
 
+const RICH_NOTE_PREFIX = "<!--momentum-rich-note-->";
+
+function escapeHtml(value: string) {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+function notesToEditorHtml(value: string) {
+  if (!value) return "";
+  if (value.startsWith(RICH_NOTE_PREFIX)) return value.slice(RICH_NOTE_PREFIX.length);
+  return escapeHtml(value).replace(/\r?\n/g, "<br>");
+}
+
+function notesToPlainText(value: string) {
+  if (!value) return "";
+  if (!value.startsWith(RICH_NOTE_PREFIX)) return value.replace(/\s+/g, " ").trim();
+  return value.slice(RICH_NOTE_PREFIX.length)
+    .replace(/<div[^>]*class=["'][^"']*note-check-item[^"']*["'][^>]*data-checked=["']true["'][^>]*>/gi, " ✓ ")
+    .replace(/<div[^>]*class=["'][^"']*note-check-item[^"']*["'][^>]*>/gi, " ☐ ")
+    .replace(/<li[^>]*>/gi, " • ")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<\/div>|<\/p>|<\/li>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;|&#160;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0?39;|&apos;/gi, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function sanitizeRichNotesHtml(value: string) {
+  const template = document.createElement("template");
+  template.innerHTML = value;
+  const allowedTags = new Set(["B", "STRONG", "I", "EM", "U", "S", "STRIKE", "UL", "OL", "LI", "DIV", "P", "BR", "SPAN"]);
+  const blockedTags = new Set(["SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "IMG", "SVG", "MATH"]);
+  Array.from(template.content.querySelectorAll("*")).forEach((element) => {
+    if (blockedTags.has(element.tagName)) {
+      element.remove();
+      return;
+    }
+    if (!allowedTags.has(element.tagName)) {
+      element.replaceWith(...Array.from(element.childNodes));
+      return;
+    }
+    const isChecklistItem = element.classList.contains("note-check-item");
+    const isChecklistToggle = element.classList.contains("note-check-toggle");
+    const isChecklistText = element.classList.contains("note-check-text");
+    const checked = isChecklistItem && element.getAttribute("data-checked") === "true";
+    Array.from(element.attributes).forEach((attribute) => element.removeAttribute(attribute.name));
+    if (isChecklistItem) {
+      element.className = checked ? "note-check-item is-checked" : "note-check-item";
+      element.setAttribute("data-checked", String(checked));
+    } else if (isChecklistToggle) {
+      element.className = "note-check-toggle";
+      element.setAttribute("contenteditable", "false");
+      element.setAttribute("role", "checkbox");
+      element.setAttribute("aria-checked", element.textContent === "☑" ? "true" : "false");
+      element.setAttribute("tabindex", "0");
+    } else if (isChecklistText) {
+      element.className = "note-check-text";
+    }
+  });
+  return template.innerHTML;
+}
+
+function RichNotesEditor({ value, title, onChange }: { value: string; title: string; onChange: (value: string) => void }) {
+  const editorRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const rawHtml = notesToEditorHtml(value);
+    const nextHtml = value.startsWith(RICH_NOTE_PREFIX) ? sanitizeRichNotesHtml(rawHtml) : rawHtml;
+    if (editor.innerHTML !== nextHtml) editor.innerHTML = nextHtml;
+  }, [value]);
+
+  const syncValue = useCallback(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const hasChecklist = Boolean(editor.querySelector(".note-check-item"));
+    const isEmpty = !editor.textContent?.replace(/\u00a0/g, " ").trim() && !hasChecklist;
+    onChange(isEmpty ? "" : `${RICH_NOTE_PREFIX}${editor.innerHTML}`);
+  }, [onChange]);
+
+  function runFormat(command: string) {
+    editorRef.current?.focus();
+    document.execCommand(command, false);
+    syncValue();
+  }
+
+  function createChecklistItem(label = "Checklist item") {
+    const item = document.createElement("div");
+    item.className = "note-check-item";
+    item.dataset.checked = "false";
+    item.innerHTML = `<span class="note-check-toggle" contenteditable="false" role="checkbox" aria-checked="false" tabindex="0">☐</span> <span class="note-check-text">${escapeHtml(label)}</span>`;
+    return item;
+  }
+
+  function insertChecklist() {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus();
+    const selectedText = window.getSelection()?.toString().trim() || "Checklist item";
+    document.execCommand("insertHTML", false, createChecklistItem(selectedText).outerHTML);
+    syncValue();
+  }
+
+  function toggleChecklist(target: HTMLElement) {
+    const item = target.closest<HTMLElement>(".note-check-item");
+    if (!item) return;
+    const checked = item.dataset.checked !== "true";
+    item.dataset.checked = String(checked);
+    item.classList.toggle("is-checked", checked);
+    const toggle = item.querySelector<HTMLElement>(".note-check-toggle");
+    if (toggle) {
+      toggle.textContent = checked ? "☑" : "☐";
+      toggle.setAttribute("aria-checked", String(checked));
+    }
+    syncValue();
+  }
+
+  function handleEditorClick(event: ReactMouseEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement;
+    if (target.closest(".note-check-toggle")) toggleChecklist(target);
+  }
+
+  function handleEditorKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement;
+    if (target.closest(".note-check-toggle") && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      toggleChecklist(target);
+      return;
+    }
+    if (event.key !== "Enter" || event.shiftKey) return;
+    const selection = window.getSelection();
+    const anchor = selection?.anchorNode;
+    const anchorElement = anchor instanceof HTMLElement ? anchor : anchor?.parentElement;
+    const currentItem = anchorElement?.closest<HTMLElement>(".note-check-item");
+    if (!currentItem) return;
+    event.preventDefault();
+    const nextItem = createChecklistItem();
+    currentItem.after(nextItem);
+    const nextText = nextItem.querySelector(".note-check-text");
+    if (nextText && selection) {
+      const range = document.createRange();
+      range.selectNodeContents(nextText);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+    syncValue();
+  }
+
+  function handlePaste(event: ReactClipboardEvent<HTMLDivElement>) {
+    event.preventDefault();
+    document.execCommand("insertText", false, event.clipboardData.getData("text/plain"));
+    syncValue();
+  }
+
+  function exportNote() {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const clone = editor.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll<HTMLElement>(".note-check-item").forEach((item) => {
+      const checked = item.dataset.checked === "true";
+      const label = item.querySelector<HTMLElement>(".note-check-text")?.innerText.trim() || "Checklist item";
+      item.replaceWith(document.createTextNode(`[${checked ? "x" : " "}] ${label}\n`));
+    });
+    clone.querySelectorAll("li").forEach((item) => item.prepend(document.createTextNode("• ")));
+    clone.querySelectorAll("br").forEach((breakNode) => breakNode.replaceWith(document.createTextNode("\n")));
+    clone.querySelectorAll("div,p,li").forEach((block) => block.append(document.createTextNode("\n")));
+    const text = (clone.textContent || "")
+      .replace(/\u00a0/g, " ")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const download = document.createElement("a");
+    const safeTitle = (title || "task").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "task";
+    download.href = url;
+    download.download = `${safeTitle}-notes.txt`;
+    document.body.append(download);
+    download.click();
+    download.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
+
+  const keepSelection = (event: ReactMouseEvent<HTMLButtonElement>) => event.preventDefault();
+
+  return (
+    <div className="rich-notes">
+      <div className="notes-toolbar" role="toolbar" aria-label="Notes formatting">
+        <button type="button" className="format-bold" onMouseDown={keepSelection} onClick={() => runFormat("bold")} title="Bold" aria-label="Bold">B</button>
+        <button type="button" className="format-italic" onMouseDown={keepSelection} onClick={() => runFormat("italic")} title="Italic" aria-label="Italic">I</button>
+        <button type="button" className="format-underline" onMouseDown={keepSelection} onClick={() => runFormat("underline")} title="Underline" aria-label="Underline">U</button>
+        <button type="button" className="format-strike" onMouseDown={keepSelection} onClick={() => runFormat("strikeThrough")} title="Strikethrough" aria-label="Strikethrough">S</button>
+        <span className="toolbar-divider" aria-hidden="true" />
+        <button type="button" className="format-list" onMouseDown={keepSelection} onClick={() => runFormat("insertUnorderedList")} title="Bulleted list" aria-label="Bulleted list"><b>•</b> List</button>
+        <button type="button" className="format-list" onMouseDown={keepSelection} onClick={insertChecklist} title="Checklist" aria-label="Insert checklist item"><b>☑</b> Checklist</button>
+        <button type="button" className="notes-export" onClick={exportNote} title="Export note as a text file" aria-label="Export note as a text file">↓ TXT</button>
+      </div>
+      <div
+        ref={editorRef}
+        className="rich-notes-editor"
+        contentEditable
+        role="textbox"
+        aria-multiline="true"
+        aria-label="Task notes"
+        data-placeholder="Context, links, checklists, or a clear definition of done"
+        suppressContentEditableWarning
+        onInput={syncValue}
+        onBlur={syncValue}
+        onClick={handleEditorClick}
+        onKeyDown={handleEditorKeyDown}
+        onPaste={handlePaste}
+      />
+    </div>
+  );
+}
+
 function normalizedPriority(value?: string): Priority {
   return PRIORITY_DEFS.some((priority) => priority.value === value) ? value as Priority : "medium";
 }
@@ -232,9 +460,11 @@ function TaskRow({ item, onComplete, onEdit, onReopen, onMove, compact = false }
   const taskKpi = KPI_DEFS.find((definition) => definition.code === task.kpiCode);
   const partNumber = part ? task.parts.findIndex((taskPart) => taskPart.id === part.id) + 1 : 0;
   const timing = item.status === "completed" ? `${formatMinutes(item.actualMinutes)} actual` : `${formatMinutes(item.estimateMinutes)} estimated`;
+  const plainNotes = notesToPlainText(task.notes);
+  const notePreview = plainNotes.length > 100 ? `${plainNotes.slice(0, 97)}…` : plainNotes;
   const detail = isContainer
     ? `${completedParts} of ${task.parts.length} parts complete · ${formatMinutes(task.estimateMinutes)} total`
-    : part ? `Part ${partNumber} of ${task.parts.length}: ${part.title} · ${timing}` : `${timing}${task.notes ? ` · ${task.notes}` : ""}`;
+    : part ? `Part ${partNumber} of ${task.parts.length}: ${part.title} · ${timing}` : `${timing}${notePreview ? ` · ${notePreview}` : ""}`;
   return (
     <div className={`live-task-pill ${item.status === "completed" ? "is-done" : ""} ${isContainer ? "is-split-container" : ""} ${compact ? "compact" : ""}`}>
       <button
@@ -602,7 +832,10 @@ export default function Dashboard() {
         <form className="modal task-editor-modal" onSubmit={saveTask}>
           <div className="modal-header"><div><span className="eyebrow">{taskDraft.id ? "EDIT TASK" : "NEW TASK"}</span><h2>{taskDraft.id ? "Refine the details" : "What needs doing?"}</h2></div><button type="button" onClick={() => setTaskDraft(null)} aria-label="Close">×</button></div>
           <label>Task name<input autoFocus required value={taskDraft.title} onChange={(event) => setTaskDraft({ ...taskDraft, title: event.target.value })} placeholder="e.g. Publish customer story carousel" /></label>
-          <label>Notes<textarea value={taskDraft.notes} onChange={(event) => setTaskDraft({ ...taskDraft, notes: event.target.value })} placeholder="Context, links, or a clear definition of done" /></label>
+          <div className="rich-notes-field">
+            <div className="rich-notes-label"><span>Notes</span><small>Formatting and checklist progress save with this task.</small></div>
+            <RichNotesEditor value={taskDraft.notes} title={taskDraft.title} onChange={(notes) => setTaskDraft((current) => current ? { ...current, notes } : current)} />
+          </div>
           <label>Work plan<select value={taskDraft.parts.length} onChange={(event) => setPartCount(Number(event.target.value))}><option value={0}>Complete in one session</option><option value={2}>Split across 2 parts</option><option value={3}>Split across 3 parts</option></select><small>Each part can be scheduled and completed on a different day.</small></label>
           {!taskDraft.parts.length && <div className="field-grid"><label>Scheduled day<input type="date" value={taskDraft.scheduledDate} onChange={(event) => setTaskDraft({ ...taskDraft, scheduledDate: event.target.value })} /><small>Leave blank for brain dump</small></label><label>Estimated minutes<input type="number" min="1" max="1440" value={taskDraft.estimateMinutes} onChange={(event) => setTaskDraft({ ...taskDraft, estimateMinutes: Number(event.target.value) })} /></label></div>}
           {!!taskDraft.parts.length && <section className="split-planner">
