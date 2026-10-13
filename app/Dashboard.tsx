@@ -83,11 +83,16 @@ type TaskDraft = {
 };
 
 const KPI_DEFS = [
-  { code: "CP", label: "Content produced", short: "Produced", target: 8, tone: "coral" },
-  { code: "PO", label: "Content posted", short: "Posted", target: 6, tone: "violet" },
-  { code: "DA", label: "Designs / assets developed", short: "Assets", target: 5, tone: "blue" },
-  { code: "LA", label: "Campaigns + ad sets launched", short: "Launched", target: 3, tone: "amber" },
-  { code: "OP", label: "Campaigns improved", short: "Improved", target: 5, tone: "green" },
+  { code: "CP", label: "Content Produced", short: "Produced", target: 13, tone: "coral" },
+  { code: "PO", label: "Content Published", short: "Published", target: 4, tone: "violet" },
+  { code: "DA", label: "Designs / Assets Developed", short: "Assets", target: 5, tone: "blue" },
+  { code: "OP", label: "Campaigns Improved", short: "Improved", target: 2, tone: "green" },
+  { code: "ST", label: "Split Tests Launched", short: "Split Tests", target: 2, tone: "amber" },
+  { code: "RG", label: "Reports Generated", short: "Reports", target: 2, tone: "blue" },
+  { code: "UGC", label: "UGC Briefs Created", short: "UGC Briefs", target: 3, tone: "violet" },
+  { code: "CW", label: "Copy Written", short: "Copy", target: 1, tone: "coral" },
+  { code: "BC", label: "Blogs Created", short: "Blogs", target: 3, tone: "green" },
+  { code: "AR", label: "Ads Reviewed", short: "Reviewed", target: 7, tone: "amber" },
 ] as const;
 
 const PRIORITY_DEFS: ReadonlyArray<{ value: Priority; label: string; short: string }> = [
@@ -224,6 +229,7 @@ function TaskRow({ item, onComplete, onEdit, onReopen, onMove, compact = false }
   const { task, part } = item;
   const isContainer = task.parts.length > 0 && !part;
   const completedParts = task.parts.filter((taskPart) => taskPart.status === "completed").length;
+  const taskKpi = KPI_DEFS.find((definition) => definition.code === task.kpiCode);
   const partNumber = part ? task.parts.findIndex((taskPart) => taskPart.id === part.id) + 1 : 0;
   const timing = item.status === "completed" ? `${formatMinutes(item.actualMinutes)} actual` : `${formatMinutes(item.estimateMinutes)} estimated`;
   const detail = isContainer
@@ -243,7 +249,7 @@ function TaskRow({ item, onComplete, onEdit, onReopen, onMove, compact = false }
       <div className="task-labels">
         <span className={`priority-badge priority-${normalizedPriority(task.priority)}`} title={`${PRIORITY_DEFS.find((item) => item.value === normalizedPriority(task.priority))?.label || "Medium Priority"} task`}>{priorityShortLabel(task.priority)}</span>
         {task.parts.length > 0 && <span className="parts-badge">{completedParts}/{task.parts.length} parts</span>}
-        {task.kpiCode && <span className={`task-kpi ${KPI_DEFS.find((item) => item.code === task.kpiCode)?.tone || "green"}`}>{task.kpiCode}{task.kpiUnits > 1 ? ` ×${task.kpiUnits}` : ""}</span>}
+        {taskKpi && <span className={`task-kpi ${taskKpi.tone}`}>{taskKpi.code}{task.kpiUnits > 1 ? ` ×${task.kpiUnits}` : ""}</span>}
       </div>
       {onMove && item.status !== "completed" && <button className="pill-action" onClick={() => onMove(task)}>{task.parts.length ? "Plan parts" : "Schedule"}</button>}
       <button className="edit-dot" onClick={() => onEdit(task)} aria-label={`Edit ${task.title}`}>•••</button>
@@ -409,7 +415,7 @@ export default function Dashboard() {
       notes: task.notes,
       scheduledDate: task.scheduledDate || "",
       estimateMinutes: task.estimateMinutes,
-      kpiCode: task.kpiCode || "",
+      kpiCode: KPI_DEFS.some((definition) => definition.code === task.kpiCode) ? task.kpiCode || "" : "",
       kpiUnits: task.kpiUnits,
       priority: normalizedPriority(task.priority),
       parts: task.parts.map((part) => ({
@@ -588,7 +594,7 @@ export default function Dashboard() {
 
         {view === "logs" && <section className="page-view view-enter">
           <div className="page-heading"><div><span className="eyebrow">YOUR RECORD</span><h2>Daily logs</h2><p>A durable timeline of what was assigned, finished, and learned.</p></div><button className="secondary-button" onClick={() => void generateLog()}>Generate today’s log</button></div>
-          <div className="log-list">{!logs.length && <div className="log-empty"><span>≡</span><h3>No daily logs yet</h3><p>At the end of a workday, generate a log to tally the plan and carry unfinished work forward.</p><button onClick={() => void generateLog()}>Generate today’s log</button></div>}{logs.map((log) => { const percent = log.totalAssigned ? Math.round(log.completedCount / log.totalAssigned * 100) : 0; return <details className="log-card" key={log.id}><summary><div className="log-date"><span>{fromDateKey(log.logDate).toLocaleDateString("en-CA", { month: "short" }).toUpperCase()}</span><strong>{fromDateKey(log.logDate).getDate()}</strong></div><div className="log-title"><strong>{formatDay(log.logDate, true)}</strong><small>{log.completedCount} of {log.totalAssigned} tasks completed</small></div><div className="log-stat"><strong>{percent}%</strong><small>completion</small></div><div className="log-stat"><strong>{formatMinutes(log.actualMinutes)}</strong><small>focused time</small></div><span className="log-chevron">⌄</span></summary><div className="log-details">{log.snapshot.map((task) => <div key={task.id}><span className={`mini-check ${task.status === "completed" ? "done" : ""}`}>{task.status === "completed" ? "✓" : ""}</span><p><strong>{task.title}</strong><small>{formatMinutes(task.estimateMinutes)} planned · {task.status === "completed" ? `${formatMinutes(task.actualMinutes)} actual` : "Moved to brain dump"}</small>{task.discrepancyReason && <em>“{task.discrepancyReason}”</em>}</p><div className="task-labels"><span className={`priority-badge priority-${normalizedPriority(task.priority)}`}>{priorityShortLabel(task.priority)}</span>{task.kpiCode && <span className="task-kpi">{task.kpiCode}</span>}</div></div>)}</div></details>; })}</div>
+          <div className="log-list">{!logs.length && <div className="log-empty"><span>≡</span><h3>No daily logs yet</h3><p>At the end of a workday, generate a log to tally the plan and carry unfinished work forward.</p><button onClick={() => void generateLog()}>Generate today’s log</button></div>}{logs.map((log) => { const percent = log.totalAssigned ? Math.round(log.completedCount / log.totalAssigned * 100) : 0; return <details className="log-card" key={log.id}><summary><div className="log-date"><span>{fromDateKey(log.logDate).toLocaleDateString("en-CA", { month: "short" }).toUpperCase()}</span><strong>{fromDateKey(log.logDate).getDate()}</strong></div><div className="log-title"><strong>{formatDay(log.logDate, true)}</strong><small>{log.completedCount} of {log.totalAssigned} tasks completed</small></div><div className="log-stat"><strong>{percent}%</strong><small>completion</small></div><div className="log-stat"><strong>{formatMinutes(log.actualMinutes)}</strong><small>focused time</small></div><span className="log-chevron">⌄</span></summary><div className="log-details">{log.snapshot.map((task) => <div key={task.id}><span className={`mini-check ${task.status === "completed" ? "done" : ""}`}>{task.status === "completed" ? "✓" : ""}</span><p><strong>{task.title}</strong><small>{formatMinutes(task.estimateMinutes)} planned · {task.status === "completed" ? `${formatMinutes(task.actualMinutes)} actual` : "Moved to brain dump"}</small>{task.discrepancyReason && <em>“{task.discrepancyReason}”</em>}</p><div className="task-labels"><span className={`priority-badge priority-${normalizedPriority(task.priority)}`}>{priorityShortLabel(task.priority)}</span>{KPI_DEFS.some((definition) => definition.code === task.kpiCode) && <span className="task-kpi">{task.kpiCode}</span>}</div></div>)}</div></details>; })}</div>
         </section>}
       </section>
 

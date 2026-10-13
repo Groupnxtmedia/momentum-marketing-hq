@@ -10,7 +10,7 @@ const noStoreHeaders = {
   Pragma: "no-cache",
 };
 
-const kpiCodes = new Set(["CP", "PO", "DA", "LA", "OP"]);
+const kpiCodes = new Set(["CP", "PO", "DA", "OP", "ST", "RG", "UGC", "CW", "BC", "AR"]);
 const priorities = new Set(["urgent", "high", "medium", "low"]);
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 
