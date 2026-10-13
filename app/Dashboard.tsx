@@ -769,7 +769,8 @@ export default function Dashboard() {
                 {KPI_DEFS.map((kpi) => {
                   const value = Number(weeklyTotals[kpi.code] || 0);
                   const progress = Math.min(100, Math.round(value / kpi.target * 100));
-                  return <button type="button" className="kpi-card" key={kpi.code} onClick={() => setSelectedKpi(kpi)} aria-label={`View this week's ${kpi.label} task breakdown`}><div className="kpi-top"><span className={`kpi-code ${kpi.tone}`}>{kpi.code}</span><small>{progress}%</small></div><strong>{value}<small> / {kpi.target}</small></strong><p>{kpi.label}</p><div className="progress"><span className={kpi.tone} style={{ width: `${progress}%` }} /></div><span className="kpi-open-hint">View tasks →</span></button>;
+                  const targetHit = value >= kpi.target;
+                  return <button type="button" className={`kpi-card ${targetHit ? "target-hit" : ""}`} key={kpi.code} onClick={() => setSelectedKpi(kpi)} aria-label={`${targetHit ? "Target achieved. " : ""}View this week's ${kpi.label} task breakdown`}><div className="kpi-top"><span className={`kpi-code ${kpi.tone}`}>{kpi.code}</span><small className={targetHit ? "kpi-success-label" : ""}>{targetHit ? "✓ Target hit" : `${progress}%`}</small></div><strong>{value}<small> / {kpi.target}</small></strong><p>{kpi.label}</p><div className="progress"><span className={targetHit ? "success" : kpi.tone} style={{ width: `${progress}%` }} /></div><span className="kpi-open-hint">View tasks →</span></button>;
                 })}
               </div>
             </section>
