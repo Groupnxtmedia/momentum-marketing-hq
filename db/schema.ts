@@ -50,6 +50,43 @@ export const taskParts = sqliteTable(
   ],
 );
 
+export const recurringTasks = sqliteTable(
+  "recurring_tasks",
+  {
+    id: text("id").primaryKey(),
+    title: text("title").notNull(),
+    notes: text("notes").notNull().default(""),
+    cadence: text("cadence").notNull(),
+    daysOfWeek: text("days_of_week").notNull().default("[]"),
+    startsOn: text("starts_on").notNull(),
+    estimateMinutes: integer("estimate_minutes").notNull().default(30),
+    kpiCode: text("kpi_code"),
+    kpiUnits: integer("kpi_units").notNull().default(1),
+    priority: text("priority").notNull().default("medium"),
+    active: integer("active", { mode: "boolean" }).notNull().default(true),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [
+    index("idx_recurring_tasks_active_start").on(table.active, table.startsOn),
+  ],
+);
+
+export const recurringTaskOccurrences = sqliteTable(
+  "recurring_task_occurrences",
+  {
+    id: text("id").primaryKey(),
+    recurringTaskId: text("recurring_task_id").notNull().references(() => recurringTasks.id, { onDelete: "cascade" }),
+    taskId: text("task_id").notNull(),
+    occurrenceDate: text("occurrence_date").notNull(),
+    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => [
+    uniqueIndex("idx_recurring_occurrence_date").on(table.recurringTaskId, table.occurrenceDate),
+    uniqueIndex("idx_recurring_occurrence_task").on(table.taskId),
+  ],
+);
+
 export const dailyLogs = sqliteTable(
   "daily_logs",
   {

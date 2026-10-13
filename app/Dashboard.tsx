@@ -6,6 +6,7 @@ type View = "today" | "calendar" | "brain" | "reports" | "logs";
 type Range = "7D" | "4W" | "12W";
 type ThemeMode = "light" | "dark";
 type Priority = "urgent" | "high" | "medium" | "low";
+type RecurrenceCadence = "none" | "daily" | "weekdays" | "weekly" | "custom";
 
 type TaskPart = {
   id: string;
@@ -36,6 +37,11 @@ type Task = {
   sortOrder: number;
   completedAt: string | null;
   createdAt: string;
+  recurrenceId: string | null;
+  recurrenceDate: string | null;
+  recurrenceCadence: Exclude<RecurrenceCadence, "none"> | null;
+  recurrenceDays: number[];
+  recurrenceActive: boolean | null;
   parts: TaskPart[];
 };
 
@@ -72,6 +78,10 @@ type TaskDraft = {
   kpiCode: string;
   kpiUnits: number;
   priority: Priority;
+  recurrenceId?: string;
+  recurrenceCadence: RecurrenceCadence;
+  recurrenceDays: number[];
+  recurrenceActive?: boolean | null;
   parts: Array<{
     id?: string;
     title: string;
@@ -104,6 +114,24 @@ const PRIORITY_DEFS: ReadonlyArray<{ value: Priority; label: string; short: stri
 
 const PRIORITY_ORDER: Record<Priority, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
 
+const WEEKDAY_DEFS = [
+  { value: 1, label: "Mon" },
+  { value: 2, label: "Tue" },
+  { value: 3, label: "Wed" },
+  { value: 4, label: "Thu" },
+  { value: 5, label: "Fri" },
+  { value: 6, label: "Sat" },
+  { value: 0, label: "Sun" },
+] as const;
+
+const RECURRENCE_OPTIONS: ReadonlyArray<{ value: RecurrenceCadence; label: string }> = [
+  { value: "none", label: "Does not repeat" },
+  { value: "daily", label: "Every day" },
+  { value: "weekdays", label: "Every weekday" },
+  { value: "weekly", label: "Weekly" },
+  { value: "custom", label: "Selected weekdays" },
+];
+
 const NAV: Array<{ id: View; label: string; icon: string }> = [
   { id: "today", label: "Today", icon: "⌂" },
   { id: "calendar", label: "Calendar", icon: "□" },
@@ -120,6 +148,8 @@ const emptyDraft: TaskDraft = {
   kpiCode: "",
   kpiUnits: 1,
   priority: "medium",
+  recurrenceCadence: "none",
+  recurrenceDays: [],
   parts: [],
 };
 
@@ -446,6 +476,19 @@ function scheduledTheme(date = new Date()): ThemeMode {
   return hour >= 19 || hour < 6 ? "dark" : "light";
 }
 
+function recurrenceLabel(cadence: Task["recurrenceCadence"] | RecurrenceCadence, days: number[], active: boolean | null = true) {
+  if (!cadence || cadence === "none") return "";
+  if (active === false) return "Repeat ended";
+  if (cadence === "daily") return "Daily";
+  if (cadence === "weekdays") return "Weekdays";
+  if (cadence === "weekly") {
+    const day = WEEKDAY_DEFS.find((item) => item.value === days[0])?.label;
+    return day ? `Weekly · ${day}` : "Weekly";
+  }
+  const labels = WEEKDAY_DEFS.filter((item) => days.includes(item.value)).map((item) => item.label);
+  return labels.length ? labels.join(" · ") : "Selected days";
+}
+
 function TaskRow({ item, onComplete, onEdit, onReopen, onMove, compact = false }: {
   item: WorkItem;
   onComplete: (item: WorkItem) => void;
@@ -478,6 +521,7 @@ function TaskRow({ item, onComplete, onEdit, onReopen, onMove, compact = false }
       </button>
       <div className="task-labels">
         <span className={`priority-badge priority-${normalizedPriority(task.priority)}`} title={`${PRIORITY_DEFS.find((item) => item.value === normalizedPriority(task.priority))?.label || "Medium Priority"} task`}>{priorityShortLabel(task.priority)}</span>
+        {task.recurrenceCadence && <span className={`recurrence-badge ${task.recurrenceActive === false ? "is-ended" : ""}`} title="Recurring task">↻ {recurrenceLabel(task.recurrenceCadence, task.recurrenceDays, task.recurrenceActive)}</span>}
         {task.parts.length > 0 && <span className="parts-badge">{completedParts}/{task.parts.length} parts</span>}
         {taskKpi && <span className={`task-kpi ${taskKpi.tone}`}>{taskKpi.code}{task.kpiUnits > 1 ? ` ×${task.kpiUnits}` : ""}</span>}
       </div>
@@ -514,7 +558,7 @@ export default function Dashboard() {
 
   const loadDashboard = useCallback(async () => {
     try {
-      const response = await fetch(`/api/dashboard?fresh=${Date.now()}`, { cache: "no-store" });
+      const response = await fetch(`/api/dashboard?today=${today}&fresh=${Date.now()}`, { cache: "no-store" });
       const data = await response.json() as { tasks?: Task[]; logs?: DayLog[]; channels?: Channel[]; error?: string };
       if (!response.ok) throw new Error(data.error || "Unable to load your workspace");
       setTasks(data.tasks || []);
@@ -525,7 +569,7 @@ export default function Dashboard() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [today]);
 
   useEffect(() => { void loadDashboard(); }, [loadDashboard]);
   useEffect(() => {
@@ -635,7 +679,7 @@ export default function Dashboard() {
   }
 
   function openNewTask(date: string | null = today) {
-    setTaskDraft({ ...emptyDraft, scheduledDate: date || "", parts: [] });
+    setTaskDraft({ ...emptyDraft, scheduledDate: date || "", recurrenceDays: [], parts: [] });
   }
 
   function openEditTask(task: Task) {
@@ -648,6 +692,10 @@ export default function Dashboard() {
       kpiCode: KPI_DEFS.some((definition) => definition.code === task.kpiCode) ? task.kpiCode || "" : "",
       kpiUnits: task.kpiUnits,
       priority: normalizedPriority(task.priority),
+      recurrenceId: task.recurrenceId || undefined,
+      recurrenceCadence: task.recurrenceCadence || "none",
+      recurrenceDays: task.recurrenceDays || [],
+      recurrenceActive: task.recurrenceActive,
       parts: task.parts.map((part) => ({
         id: part.id,
         title: part.title,
@@ -661,6 +709,10 @@ export default function Dashboard() {
 
   function setPartCount(count: number) {
     if (!taskDraft) return;
+    if (count && taskDraft.recurrenceCadence !== "none") {
+      setToast("Recurring tasks stay as single-session tasks. Turn off the cadence before splitting it.");
+      return;
+    }
     if (!count) {
       if (taskDraft.parts.some((part) => part.status === "completed")) {
         setToast("Reopen completed parts before returning this to a single-session task.");
@@ -686,6 +738,28 @@ export default function Dashboard() {
     setTaskDraft({ ...taskDraft, parts: taskDraft.parts.map((part, partIndex) => partIndex === index ? { ...part, ...changes } : part) });
   }
 
+  function setRecurrenceCadence(cadence: RecurrenceCadence) {
+    if (!taskDraft || taskDraft.recurrenceId) return;
+    if (cadence !== "none" && taskDraft.parts.length) {
+      setToast("Return this to a single-session task before adding a cadence.");
+      return;
+    }
+    setTaskDraft({
+      ...taskDraft,
+      recurrenceCadence: cadence,
+      recurrenceDays: cadence === "custom" ? taskDraft.recurrenceDays : [],
+    });
+  }
+
+  function toggleRecurrenceDay(day: number) {
+    if (!taskDraft || taskDraft.recurrenceId) return;
+    const selected = taskDraft.recurrenceDays.includes(day);
+    setTaskDraft({
+      ...taskDraft,
+      recurrenceDays: selected ? taskDraft.recurrenceDays.filter((item) => item !== day) : [...taskDraft.recurrenceDays, day],
+    });
+  }
+
   async function saveTask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!taskDraft) return;
@@ -694,8 +768,15 @@ export default function Dashboard() {
       ...taskDraft,
       scheduledDate: taskDraft.scheduledDate || null,
       kpiCode: taskDraft.kpiCode || null,
+      today,
       parts: taskDraft.parts.map((part) => ({ ...part, scheduledDate: part.scheduledDate || null })),
-    }, taskDraft.id ? "Task updated." : taskDraft.scheduledDate ? "Task added to your plan." : "Task captured in your brain dump.");
+    }, taskDraft.id ? "Task updated." : taskDraft.recurrenceCadence !== "none" ? "Recurring task added to your calendar." : taskDraft.scheduledDate ? "Task added to your plan." : "Task captured in your brain dump.");
+    if (ok) setTaskDraft(null);
+  }
+
+  async function stopRecurrence() {
+    if (!taskDraft?.recurrenceId || !window.confirm("Stop this recurrence? Future unfinished occurrences will be removed, while completed history and today's task stay intact.")) return;
+    const ok = await request({ action: "stop_recurrence", id: taskDraft.recurrenceId, date: today }, "Recurrence stopped. Completed history was preserved.");
     if (ok) setTaskDraft(null);
   }
 
@@ -725,7 +806,7 @@ export default function Dashboard() {
   }
 
   async function deleteTask() {
-    if (!taskDraft?.id || !window.confirm("Delete this task permanently?")) return;
+    if (!taskDraft?.id || !window.confirm(taskDraft.recurrenceId ? "Delete this occurrence? The rest of the recurring schedule will stay in place." : "Delete this task permanently?")) return;
     const deletedId = taskDraft.id;
     setTaskDraft(null);
     setTasks((current) => current.filter((task) => task.id !== deletedId));
@@ -837,8 +918,19 @@ export default function Dashboard() {
             <div className="rich-notes-label"><span>Notes</span><small>Formatting and checklist progress save with this task.</small></div>
             <RichNotesEditor value={taskDraft.notes} title={taskDraft.title} onChange={(notes) => setTaskDraft((current) => current ? { ...current, notes } : current)} />
           </div>
-          <label>Work plan<select value={taskDraft.parts.length} onChange={(event) => setPartCount(Number(event.target.value))}><option value={0}>Complete in one session</option><option value={2}>Split across 2 parts</option><option value={3}>Split across 3 parts</option></select><small>Each part can be scheduled and completed on a different day.</small></label>
-          {!taskDraft.parts.length && <div className="field-grid"><label>Scheduled day<input type="date" value={taskDraft.scheduledDate} onChange={(event) => setTaskDraft({ ...taskDraft, scheduledDate: event.target.value })} /><small>Leave blank for brain dump</small></label><label>Estimated minutes<input type="number" min="1" max="1440" value={taskDraft.estimateMinutes} onChange={(event) => setTaskDraft({ ...taskDraft, estimateMinutes: Number(event.target.value) })} /></label></div>}
+          <section className={`recurrence-panel ${taskDraft.recurrenceCadence !== "none" ? "is-active" : ""}`}>
+            <div className="recurrence-heading"><span className="recurrence-icon">↻</span><div><strong>Repeat schedule</strong><small>Automatically place a fresh copy on the right days.</small></div></div>
+            {taskDraft.recurrenceId ? <div className="recurrence-existing">
+              <div><span>Current cadence</span><strong>{recurrenceLabel(taskDraft.recurrenceCadence, taskDraft.recurrenceDays, taskDraft.recurrenceActive ?? true)}</strong><small>Edits to this task affect this occurrence only.</small></div>
+              {taskDraft.recurrenceActive !== false && <button type="button" disabled={saving} onClick={() => void stopRecurrence()}>Stop future repeats</button>}
+            </div> : <>
+              <label>Cadence<select value={taskDraft.recurrenceCadence} disabled={taskDraft.parts.length > 0} onChange={(event) => setRecurrenceCadence(event.target.value as RecurrenceCadence)}>{RECURRENCE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select><small>{taskDraft.parts.length ? "Recurring tasks cannot be combined with a split work plan." : "Choose selected weekdays for a custom routine."}</small></label>
+              {taskDraft.recurrenceCadence === "custom" && <div className="weekday-picker" aria-label="Days of the week">{WEEKDAY_DEFS.map((day) => <button type="button" key={day.value} className={taskDraft.recurrenceDays.includes(day.value) ? "active" : ""} aria-pressed={taskDraft.recurrenceDays.includes(day.value)} onClick={() => toggleRecurrenceDay(day.value)}>{day.label}</button>)}</div>}
+              {taskDraft.recurrenceCadence !== "none" && <p className="recurrence-preview">{taskDraft.recurrenceCadence === "weekly" && taskDraft.scheduledDate ? `Repeats every ${fromDateKey(taskDraft.scheduledDate).toLocaleDateString("en-CA", { weekday: "long" })}.` : taskDraft.recurrenceCadence === "custom" ? taskDraft.recurrenceDays.length ? `Repeats on ${recurrenceLabel("custom", taskDraft.recurrenceDays)}.` : "Choose at least one weekday." : taskDraft.recurrenceCadence === "weekdays" ? "Repeats Monday through Friday." : "Repeats every day."}</p>}
+            </>}
+          </section>
+          <label>Work plan<select value={taskDraft.parts.length} disabled={taskDraft.recurrenceCadence !== "none"} onChange={(event) => setPartCount(Number(event.target.value))}><option value={0}>Complete in one session</option><option value={2}>Split across 2 parts</option><option value={3}>Split across 3 parts</option></select><small>{taskDraft.recurrenceCadence !== "none" ? "Recurring tasks are created as independent single-session tasks." : "Each part can be scheduled and completed on a different day."}</small></label>
+          {!taskDraft.parts.length && <div className="field-grid"><label>{taskDraft.recurrenceCadence !== "none" ? "First day" : "Scheduled day"}<input type="date" required={taskDraft.recurrenceCadence !== "none"} value={taskDraft.scheduledDate} onChange={(event) => setTaskDraft({ ...taskDraft, scheduledDate: event.target.value })} /><small>{taskDraft.recurrenceCadence !== "none" ? "The cadence begins on or after this date" : "Leave blank for brain dump"}</small></label><label>Estimated minutes<input type="number" min="1" max="1440" value={taskDraft.estimateMinutes} onChange={(event) => setTaskDraft({ ...taskDraft, estimateMinutes: Number(event.target.value) })} /></label></div>}
           {!!taskDraft.parts.length && <section className="split-planner">
             <div className="split-planner-heading"><div><span className="eyebrow">PART SCHEDULE</span><strong>{taskDraft.parts.filter((part) => part.status === "completed").length}/{taskDraft.parts.length} complete</strong></div><b>{formatMinutes(taskDraft.parts.reduce((sum, part) => sum + part.estimateMinutes, 0))} total</b></div>
             <div className="split-parts-list">{taskDraft.parts.map((part, index) => <article className={part.status === "completed" ? "part-editor is-complete" : "part-editor"} key={part.id || index}>
@@ -852,7 +944,7 @@ export default function Dashboard() {
             <p className="split-kpi-note">Each finished part counts as a successful submission. KPI units are credited once, when the full task is complete.</p>
           </section>}
           <div className="field-grid field-grid-three"><label>Priority<select value={taskDraft.priority} onChange={(event) => setTaskDraft({ ...taskDraft, priority: event.target.value as Priority })}>{PRIORITY_DEFS.map((priority) => <option key={priority.value} value={priority.value}>{priority.label}</option>)}</select></label><label>KPI link<select value={taskDraft.kpiCode} onChange={(event) => setTaskDraft({ ...taskDraft, kpiCode: event.target.value })}><option value="">No KPI</option>{KPI_DEFS.map((kpi) => <option key={kpi.code} value={kpi.code}>{kpi.code} · {kpi.label}</option>)}</select></label><label>KPI units<input type="number" min="1" max="100" disabled={!taskDraft.kpiCode} value={taskDraft.kpiUnits} onChange={(event) => setTaskDraft({ ...taskDraft, kpiUnits: Number(event.target.value) })} /></label></div>
-          <div className="modal-actions">{taskDraft.id && <button type="button" className="danger-link" disabled={saving} onClick={() => void deleteTask()}>Delete task</button>}<button type="button" className="ghost-button" onClick={() => setTaskDraft(null)}>Cancel</button><button className="primary" disabled={saving}>{saving ? "Saving…" : "Save task"}</button></div>
+          <div className="modal-actions">{taskDraft.id && <button type="button" className="danger-link" disabled={saving} onClick={() => void deleteTask()}>Delete task</button>}<button type="button" className="ghost-button" onClick={() => setTaskDraft(null)}>Cancel</button><button className="primary" disabled={saving || (taskDraft.recurrenceCadence === "custom" && !taskDraft.recurrenceDays.length)}>{saving ? "Saving…" : "Save task"}</button></div>
         </form>
       </div>}
 

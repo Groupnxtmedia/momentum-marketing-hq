@@ -12,7 +12,23 @@ const noStoreHeaders = {
 
 const kpiCodes = new Set(["CP", "PO", "DA", "OP", "ST", "RG", "UGC", "CW", "BC", "AR"]);
 const priorities = new Set(["urgent", "high", "medium", "low"]);
+const recurrenceCadences = new Set(["daily", "weekdays", "weekly", "custom"]);
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+const recurrenceHorizonDays = 90;
+
+type RecurrenceCadence = "daily" | "weekdays" | "weekly" | "custom";
+type RecurringTemplate = {
+  id: string;
+  title: string;
+  notes: string;
+  cadence: RecurrenceCadence;
+  daysOfWeek: number[];
+  startsOn: string;
+  estimateMinutes: number;
+  kpiCode: string | null;
+  kpiUnits: number;
+  priority: string;
+};
 
 type PartPayload = { id?: string; title?: string; scheduledDate?: string | null; estimateMinutes?: number };
 type Payload = {
@@ -30,6 +46,10 @@ type Payload = {
   date?: string;
   active?: boolean;
   parts?: PartPayload[];
+  recurrenceId?: string | null;
+  recurrenceCadence?: string;
+  recurrenceDays?: number[];
+  today?: string;
 };
 type D1 = ReturnType<typeof getDashboardD1>;
 
@@ -41,13 +61,141 @@ function cleanMinutes(value: unknown, fallback = 30) {
   return Math.max(1, Math.min(1440, Number(value) || fallback));
 }
 
+function addDateDays(value: string, days: number) {
+  const date = new Date(`${value}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function weekdayForDate(value: string) {
+  return new Date(`${value}T12:00:00Z`).getUTCDay();
+}
+
+function cleanRecurrenceDays(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6))].sort((a, b) => a - b);
+}
+
+function resolveRecurrenceDays(cadence: RecurrenceCadence, startsOn: string, requested: unknown) {
+  if (cadence === "daily") return [0, 1, 2, 3, 4, 5, 6];
+  if (cadence === "weekdays") return [1, 2, 3, 4, 5];
+  if (cadence === "weekly") return [weekdayForDate(startsOn)];
+  const days = cleanRecurrenceDays(requested);
+  if (!days.length) throw new Error("Choose at least one day for the recurring task.");
+  return days;
+}
+
+function matchesRecurrence(template: RecurringTemplate, date: string) {
+  return date >= template.startsOn && template.daysOfWeek.includes(weekdayForDate(date));
+}
+
+function recurrenceFromPayload(payload: Payload, values: {
+  title: string;
+  notes: string;
+  scheduledDate: string | null;
+  estimateMinutes: number;
+  kpiCode: string | null;
+  kpiUnits: number;
+  priority: string;
+}) {
+  if (!payload.recurrenceCadence || payload.recurrenceCadence === "none") return null;
+  if (!recurrenceCadences.has(payload.recurrenceCadence)) throw new Error("Choose a valid recurrence cadence.");
+  if (!values.scheduledDate) throw new Error("Choose the first day for this recurring task.");
+  const cadence = payload.recurrenceCadence as RecurrenceCadence;
+  return {
+    id: crypto.randomUUID(),
+    title: values.title,
+    notes: values.notes,
+    cadence,
+    daysOfWeek: resolveRecurrenceDays(cadence, values.scheduledDate, payload.recurrenceDays),
+    startsOn: values.scheduledDate,
+    estimateMinutes: values.estimateMinutes,
+    kpiCode: values.kpiCode,
+    kpiUnits: values.kpiUnits,
+    priority: values.priority,
+  } satisfies RecurringTemplate;
+}
+
+async function insertRecurringTemplate(database: D1, template: RecurringTemplate) {
+  await database.prepare(`
+    INSERT INTO recurring_tasks (id, title, notes, cadence, days_of_week, starts_on,
+      estimate_minutes, kpi_code, kpi_units, priority, active)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+  `).bind(template.id, template.title, template.notes, template.cadence, JSON.stringify(template.daysOfWeek),
+    template.startsOn, template.estimateMinutes, template.kpiCode, template.kpiUnits, template.priority).run();
+}
+
+async function materializeRecurringTemplate(database: D1, template: RecurringTemplate, fromDate: string, throughDate: string) {
+  const statements = [];
+  for (let occurrenceDate = fromDate; occurrenceDate <= throughDate; occurrenceDate = addDateDays(occurrenceDate, 1)) {
+    if (!matchesRecurrence(template, occurrenceDate)) continue;
+    const occurrenceId = `${template.id}:${occurrenceDate}`;
+    const taskId = `rec:${template.id}:${occurrenceDate}`;
+    statements.push(database.prepare(`
+      INSERT OR IGNORE INTO tasks (id, title, notes, scheduled_date, status, estimate_minutes,
+        kpi_code, kpi_units, priority, sort_order)
+      SELECT ?, ?, ?, ?, 'planned', ?, ?, ?, ?, 0
+      WHERE NOT EXISTS (
+        SELECT 1 FROM recurring_task_occurrences WHERE recurring_task_id = ? AND occurrence_date = ?
+      )
+    `).bind(taskId, template.title, template.notes, occurrenceDate, template.estimateMinutes,
+      template.kpiCode, template.kpiUnits, template.priority, template.id, occurrenceDate));
+    statements.push(database.prepare(`
+      INSERT OR IGNORE INTO recurring_task_occurrences (id, recurring_task_id, task_id, occurrence_date)
+      SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ?)
+    `).bind(occurrenceId, template.id, taskId, occurrenceDate, taskId));
+  }
+  for (let index = 0; index < statements.length; index += 80) {
+    await database.batch(statements.slice(index, index + 80));
+  }
+}
+
+async function materializeActiveRecurrences(database: D1, today: string) {
+  const result = await database.prepare(`
+    SELECT recurring.id, recurring.title, recurring.notes, recurring.cadence,
+      recurring.days_of_week AS daysOfWeek, recurring.starts_on AS startsOn,
+      recurring.estimate_minutes AS estimateMinutes, recurring.kpi_code AS kpiCode,
+      recurring.kpi_units AS kpiUnits, recurring.priority,
+      MAX(occurrence.occurrence_date) AS lastOccurrenceDate
+    FROM recurring_tasks recurring
+    LEFT JOIN recurring_task_occurrences occurrence ON occurrence.recurring_task_id = recurring.id
+    WHERE recurring.active = 1
+    GROUP BY recurring.id
+  `).all<Record<string, unknown>>();
+  const throughDate = addDateDays(today, recurrenceHorizonDays);
+  for (const row of result.results || []) {
+    let daysOfWeek: number[] = [];
+    try { daysOfWeek = cleanRecurrenceDays(JSON.parse(String(row.daysOfWeek || "[]"))); } catch { daysOfWeek = []; }
+    if (!daysOfWeek.length || !recurrenceCadences.has(String(row.cadence))) continue;
+    const template: RecurringTemplate = {
+      id: String(row.id),
+      title: String(row.title),
+      notes: String(row.notes || ""),
+      cadence: String(row.cadence) as RecurrenceCadence,
+      daysOfWeek,
+      startsOn: String(row.startsOn),
+      estimateMinutes: Number(row.estimateMinutes),
+      kpiCode: row.kpiCode ? String(row.kpiCode) : null,
+      kpiUnits: Number(row.kpiUnits),
+      priority: String(row.priority || "medium"),
+    };
+    const nextUncreatedDate = row.lastOccurrenceDate ? addDateDays(String(row.lastOccurrenceDate), 1) : template.startsOn;
+    const fromDate = nextUncreatedDate > today ? nextUncreatedDate : today;
+    if (fromDate <= throughDate) await materializeRecurringTemplate(database, template, fromDate, throughDate);
+  }
+}
+
 function parseTask(row: Record<string, unknown>) {
+  let recurrenceDays: number[] = [];
+  try { recurrenceDays = cleanRecurrenceDays(JSON.parse(String(row.recurrenceDays || "[]"))); } catch { recurrenceDays = []; }
   return {
     ...row,
     estimateMinutes: Number(row.estimateMinutes),
     actualMinutes: row.actualMinutes === null ? null : Number(row.actualMinutes),
     kpiUnits: Number(row.kpiUnits),
     sortOrder: Number(row.sortOrder),
+    recurrenceDays,
+    recurrenceActive: row.recurrenceActive === null || row.recurrenceActive === undefined ? null : Boolean(row.recurrenceActive),
   };
 }
 
@@ -100,21 +248,29 @@ async function refreshSplitTask(database: D1, taskId: string) {
   `).bind(parentDate, status, totalEstimate, totalActual || null, completedAt, taskId).run();
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
     await ensureDashboardSchema();
     const database = getDashboardD1();
+    const requestedToday = cleanDate(new URL(request.url).searchParams.get("today"));
+    const today = requestedToday || new Date().toISOString().slice(0, 10);
+    await materializeActiveRecurrences(database, today);
     const [taskRows, partRows, logRows, channelRows] = await Promise.all([
       database.prepare(`
-        SELECT id, title, notes, scheduled_date AS scheduledDate, status,
-          estimate_minutes AS estimateMinutes, actual_minutes AS actualMinutes,
-          discrepancy_reason AS discrepancyReason, kpi_code AS kpiCode,
-          kpi_units AS kpiUnits, priority, sort_order AS sortOrder, completed_at AS completedAt,
-          created_at AS createdAt, updated_at AS updatedAt
-        FROM tasks
-        ORDER BY CASE WHEN scheduled_date IS NULL THEN 1 ELSE 0 END, scheduled_date DESC,
-          CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 2 END,
-          sort_order, created_at
+        SELECT t.id, t.title, t.notes, t.scheduled_date AS scheduledDate, t.status,
+          t.estimate_minutes AS estimateMinutes, t.actual_minutes AS actualMinutes,
+          t.discrepancy_reason AS discrepancyReason, t.kpi_code AS kpiCode,
+          t.kpi_units AS kpiUnits, t.priority, t.sort_order AS sortOrder, t.completed_at AS completedAt,
+          t.created_at AS createdAt, t.updated_at AS updatedAt,
+          occurrence.recurring_task_id AS recurrenceId, occurrence.occurrence_date AS recurrenceDate,
+          recurring.cadence AS recurrenceCadence, recurring.days_of_week AS recurrenceDays,
+          recurring.active AS recurrenceActive
+        FROM tasks t
+        LEFT JOIN recurring_task_occurrences occurrence ON occurrence.task_id = t.id
+        LEFT JOIN recurring_tasks recurring ON recurring.id = occurrence.recurring_task_id
+        ORDER BY CASE WHEN t.scheduled_date IS NULL THEN 1 ELSE 0 END, t.scheduled_date DESC,
+          CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 2 END,
+          t.sort_order, t.created_at
       `).all<Record<string, unknown>>(),
       database.prepare(`
         SELECT id, task_id AS taskId, title, scheduled_date AS scheduledDate, status,
@@ -167,6 +323,7 @@ export async function POST(request: Request) {
       const title = payload.title?.trim();
       if (!title) return Response.json({ error: "Give the task a title." }, { status: 400 });
       const parts = sanitizeParts(payload.parts);
+      const notes = payload.notes?.trim() || "";
       const standaloneDate = cleanDate(payload.scheduledDate);
       const scheduledDates = parts.map((part) => part.scheduledDate).filter((date): date is string => Boolean(date)).sort();
       const scheduledDate = parts.length ? scheduledDates[0] || null : standaloneDate;
@@ -174,25 +331,39 @@ export async function POST(request: Request) {
       const kpiCode = payload.kpiCode && kpiCodes.has(payload.kpiCode) ? payload.kpiCode : null;
       const kpiUnits = Math.max(1, Math.min(100, Number(payload.kpiUnits) || 1));
       const priority = payload.priority && priorities.has(payload.priority) ? payload.priority : "medium";
-      const taskId = crypto.randomUUID();
-      const max = await database.prepare("SELECT COALESCE(MAX(sort_order), 0) AS value FROM tasks WHERE scheduled_date IS ?").bind(scheduledDate).first<{ value: number }>();
-      const statements = [database.prepare(`
-        INSERT INTO tasks (id, title, notes, scheduled_date, status, estimate_minutes, kpi_code, kpi_units, priority, sort_order)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).bind(taskId, title, payload.notes?.trim() || "", scheduledDate, scheduledDate ? "planned" : "backlog", estimate, kpiCode, kpiUnits, priority, Number(max?.value || 0) + 1)];
-      for (const part of parts) {
-        statements.push(database.prepare(`
-          INSERT INTO task_parts (id, task_id, title, scheduled_date, status, estimate_minutes, sort_order)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).bind(part.id, taskId, part.title, part.scheduledDate, part.scheduledDate ? "planned" : "backlog", part.estimateMinutes, part.sortOrder));
+      const recurrence = recurrenceFromPayload(payload, { title, notes, scheduledDate, estimateMinutes: estimate, kpiCode, kpiUnits, priority });
+      if (recurrence && parts.length) return Response.json({ error: "Recurring tasks must be completed in one session. Remove the task split first." }, { status: 400 });
+
+      if (recurrence) {
+        await insertRecurringTemplate(database, recurrence);
+        const today = cleanDate(payload.today) || new Date().toISOString().slice(0, 10);
+        const fromDate = recurrence.startsOn > today ? recurrence.startsOn : today;
+        await materializeRecurringTemplate(database, recurrence, fromDate, addDateDays(fromDate, recurrenceHorizonDays));
+      } else {
+        const taskId = crypto.randomUUID();
+        const max = await database.prepare("SELECT COALESCE(MAX(sort_order), 0) AS value FROM tasks WHERE scheduled_date IS ?").bind(scheduledDate).first<{ value: number }>();
+        const statements = [database.prepare(`
+          INSERT INTO tasks (id, title, notes, scheduled_date, status, estimate_minutes, kpi_code, kpi_units, priority, sort_order)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).bind(taskId, title, notes, scheduledDate, scheduledDate ? "planned" : "backlog", estimate, kpiCode, kpiUnits, priority, Number(max?.value || 0) + 1)];
+        for (const part of parts) {
+          statements.push(database.prepare(`
+            INSERT INTO task_parts (id, task_id, title, scheduled_date, status, estimate_minutes, sort_order)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+          `).bind(part.id, taskId, part.title, part.scheduledDate, part.scheduledDate ? "planned" : "backlog", part.estimateMinutes, part.sortOrder));
+        }
+        await database.batch(statements);
+        if (parts.length) await refreshSplitTask(database, taskId);
       }
-      await database.batch(statements);
-      if (parts.length) await refreshSplitTask(database, taskId);
     } else if (payload.action === "update_task") {
       if (!payload.id) throw new Error("Task id is missing.");
       const title = payload.title?.trim();
       if (!title) return Response.json({ error: "Give the task a title." }, { status: 400 });
-      const task = await database.prepare("SELECT status FROM tasks WHERE id = ?").bind(payload.id).first<{ status: string }>();
+      const task = await database.prepare(`
+        SELECT tasks.status, occurrence.recurring_task_id AS recurrenceId
+        FROM tasks LEFT JOIN recurring_task_occurrences occurrence ON occurrence.task_id = tasks.id
+        WHERE tasks.id = ?
+      `).bind(payload.id).first<{ status: string; recurrenceId: string | null }>();
       if (!task) return Response.json({ error: "Task not found." }, { status: 404 });
       const currentResult = await database.prepare(`SELECT id, status FROM task_parts WHERE task_id = ? ORDER BY sort_order`).bind(payload.id).all<{ id: string; status: string }>();
       const currentParts = currentResult.results || [];
@@ -206,9 +377,20 @@ export async function POST(request: Request) {
       const kpiCode = payload.kpiCode && kpiCodes.has(payload.kpiCode) ? payload.kpiCode : null;
       const kpiUnits = Math.max(1, Math.min(100, Number(payload.kpiUnits) || 1));
       const priority = payload.priority && priorities.has(payload.priority) ? payload.priority : "medium";
+      const notes = payload.notes?.trim() || "";
+      const recurrence = task.recurrenceId ? null : recurrenceFromPayload(payload, {
+        title,
+        notes,
+        scheduledDate,
+        estimateMinutes: estimate,
+        kpiCode,
+        kpiUnits,
+        priority,
+      });
+      if (recurrence && parts.length) return Response.json({ error: "Recurring tasks must be completed in one session. Remove the task split first." }, { status: 400 });
       const statements = [database.prepare(`
         UPDATE tasks SET title = ?, notes = ?, kpi_code = ?, kpi_units = ?, priority = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
-      `).bind(title, payload.notes?.trim() || "", kpiCode, kpiUnits, priority, payload.id)];
+      `).bind(title, notes, kpiCode, kpiUnits, priority, payload.id)];
       for (const part of removed) statements.push(database.prepare("DELETE FROM task_parts WHERE id = ? AND task_id = ?").bind(part.id, payload.id));
       for (const part of parts) {
         const exists = currentParts.some((current) => current.id === part.id);
@@ -227,6 +409,16 @@ export async function POST(request: Request) {
             completed_at = CASE WHEN status = 'completed' THEN completed_at ELSE NULL END,
             updated_at = CURRENT_TIMESTAMP WHERE id = ?
         `).bind(scheduledDate, estimate, scheduledDate, payload.id).run();
+      }
+      if (recurrence && scheduledDate) {
+        await insertRecurringTemplate(database, recurrence);
+        await database.prepare(`
+          INSERT INTO recurring_task_occurrences (id, recurring_task_id, task_id, occurrence_date)
+          VALUES (?, ?, ?, ?)
+        `).bind(`${recurrence.id}:${scheduledDate}`, recurrence.id, payload.id, scheduledDate).run();
+        const today = cleanDate(payload.today) || new Date().toISOString().slice(0, 10);
+        const fromDate = recurrence.startsOn > today ? recurrence.startsOn : today;
+        await materializeRecurringTemplate(database, recurrence, fromDate, addDateDays(fromDate, recurrenceHorizonDays));
       }
     } else if (payload.action === "complete_task") {
       if (!payload.id) throw new Error("Task id is missing.");
@@ -268,6 +460,23 @@ export async function POST(request: Request) {
     } else if (payload.action === "move_to_brain") {
       if (!payload.id) throw new Error("Task id is missing.");
       await database.prepare("UPDATE tasks SET scheduled_date = NULL, status = 'backlog', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status != 'completed' AND NOT EXISTS (SELECT 1 FROM task_parts WHERE task_id = tasks.id)").bind(payload.id).run();
+    } else if (payload.action === "stop_recurrence") {
+      if (!payload.id) throw new Error("Recurring task id is missing.");
+      const today = cleanDate(payload.date) || new Date().toISOString().slice(0, 10);
+      await database.batch([
+        database.prepare("UPDATE recurring_tasks SET active = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(payload.id),
+        database.prepare(`
+          DELETE FROM tasks WHERE status != 'completed' AND id IN (
+            SELECT task_id FROM recurring_task_occurrences
+            WHERE recurring_task_id = ? AND occurrence_date > ?
+          )
+        `).bind(payload.id, today),
+        database.prepare(`
+          DELETE FROM recurring_task_occurrences
+          WHERE recurring_task_id = ? AND occurrence_date > ?
+            AND task_id NOT IN (SELECT id FROM tasks)
+        `).bind(payload.id, today),
+      ]);
     } else if (payload.action === "delete_task") {
       if (!payload.id) throw new Error("Task id is missing.");
       const deletion = await database.batch([
