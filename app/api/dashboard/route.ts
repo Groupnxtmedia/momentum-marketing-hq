@@ -34,6 +34,7 @@ type PartPayload = { id?: string; title?: string; scheduledDate?: string | null;
 type Payload = {
   action?: string;
   id?: string;
+  ids?: string[];
   title?: string;
   notes?: string;
   scheduledDate?: string | null;
@@ -59,6 +60,11 @@ function cleanDate(value: unknown) {
 
 function cleanMinutes(value: unknown, fallback = 30) {
   return Math.max(1, Math.min(1440, Number(value) || fallback));
+}
+
+function cleanIds(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((id): id is string => typeof id === "string" && id.trim().length > 0).map((id) => id.trim()))].slice(0, 200);
 }
 
 function addDateDays(value: string, days: number) {
@@ -457,6 +463,26 @@ export async function POST(request: Request) {
       const scheduledDate = cleanDate(payload.scheduledDate);
       if (!scheduledDate) return Response.json({ error: "Choose a valid date." }, { status: 400 });
       await database.prepare("UPDATE tasks SET scheduled_date = ?, status = CASE WHEN status = 'completed' THEN status ELSE 'planned' END, updated_at = CURRENT_TIMESTAMP WHERE id = ?").bind(scheduledDate, payload.id).run();
+    } else if (payload.action === "bulk_assign_tasks") {
+      const ids = cleanIds(payload.ids);
+      if (!ids.length) return Response.json({ error: "Select at least one task." }, { status: 400 });
+      const scheduledDate = cleanDate(payload.scheduledDate);
+      if (!scheduledDate) return Response.json({ error: "Choose a valid date." }, { status: 400 });
+      const statements = ids.flatMap((id) => [
+        database.prepare(`
+          UPDATE task_parts SET scheduled_date = ?, status = 'planned', updated_at = CURRENT_TIMESTAMP
+          WHERE task_id = ? AND status != 'completed' AND scheduled_date IS NULL
+        `).bind(scheduledDate, id),
+        database.prepare(`
+          UPDATE tasks SET scheduled_date = ?, status = 'planned', updated_at = CURRENT_TIMESTAMP
+          WHERE id = ? AND status = 'backlog'
+            AND NOT EXISTS (SELECT 1 FROM task_parts WHERE task_id = tasks.id)
+        `).bind(scheduledDate, id),
+      ]);
+      for (let index = 0; index < statements.length; index += 80) {
+        await database.batch(statements.slice(index, index + 80));
+      }
+      for (const id of ids) await refreshSplitTask(database, id);
     } else if (payload.action === "move_to_brain") {
       if (!payload.id) throw new Error("Task id is missing.");
       await database.prepare("UPDATE tasks SET scheduled_date = NULL, status = 'backlog', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status != 'completed' AND NOT EXISTS (SELECT 1 FROM task_parts WHERE task_id = tasks.id)").bind(payload.id).run();

@@ -489,13 +489,16 @@ function recurrenceLabel(cadence: Task["recurrenceCadence"] | RecurrenceCadence,
   return labels.length ? labels.join(" · ") : "Selected days";
 }
 
-function TaskRow({ item, onComplete, onEdit, onReopen, onMove, compact = false }: {
+function TaskRow({ item, onComplete, onEdit, onReopen, onMove, compact = false, selectable = false, selected = false, onSelect }: {
   item: WorkItem;
   onComplete: (item: WorkItem) => void;
   onEdit: (task: Task) => void;
   onReopen: (item: WorkItem) => void;
   onMove?: (task: Task) => void;
   compact?: boolean;
+  selectable?: boolean;
+  selected?: boolean;
+  onSelect?: (task: Task) => void;
 }) {
   const { task, part } = item;
   const isContainer = task.parts.length > 0 && !part;
@@ -509,13 +512,19 @@ function TaskRow({ item, onComplete, onEdit, onReopen, onMove, compact = false }
     ? `${completedParts} of ${task.parts.length} parts complete · ${formatMinutes(task.estimateMinutes)} total`
     : part ? `Part ${partNumber} of ${task.parts.length}: ${part.title} · ${timing}` : `${timing}${notePreview ? ` · ${notePreview}` : ""}`;
   return (
-    <div className={`live-task-pill ${item.status === "completed" ? "is-done" : ""} ${isContainer ? "is-split-container" : ""} ${compact ? "compact" : ""}`}>
-      <button
+    <div className={`live-task-pill ${item.status === "completed" ? "is-done" : ""} ${isContainer ? "is-split-container" : ""} ${compact ? "compact" : ""} ${selectable ? "is-selectable" : ""} ${selected ? "is-selected" : ""}`}>
+      {selectable ? <button
+        type="button"
+        className="bulk-select-check"
+        aria-label={`${selected ? "Remove" : "Select"} ${task.title}`}
+        aria-pressed={selected}
+        onClick={() => onSelect?.(task)}
+      >{selected ? "✓" : ""}</button> : <button
         className={`task-check ${isContainer ? "part-progress-check" : ""}`}
         aria-label={isContainer ? `View ${task.title} parts` : item.status === "completed" ? `Reopen ${part?.title || task.title}` : `Complete ${part?.title || task.title}`}
         onClick={() => isContainer ? onEdit(task) : item.status === "completed" ? onReopen(item) : onComplete(item)}
-      >{isContainer ? `${completedParts}/${task.parts.length}` : item.status === "completed" ? "✓" : ""}</button>
-      <button className="task-main" onClick={() => onEdit(task)}>
+      >{isContainer ? `${completedParts}/${task.parts.length}` : item.status === "completed" ? "✓" : ""}</button>}
+      <button className="task-main" onClick={() => selectable ? onSelect?.(task) : onEdit(task)}>
         <strong>{task.title}</strong>
         <small>{detail}</small>
       </button>
@@ -525,8 +534,8 @@ function TaskRow({ item, onComplete, onEdit, onReopen, onMove, compact = false }
         {task.parts.length > 0 && <span className="parts-badge">{completedParts}/{task.parts.length} parts</span>}
         {taskKpi && <span className={`task-kpi ${taskKpi.tone}`}>{taskKpi.code}{task.kpiUnits > 1 ? ` ×${task.kpiUnits}` : ""}</span>}
       </div>
-      {onMove && item.status !== "completed" && <button className="pill-action" onClick={() => onMove(task)}>{task.parts.length ? "Plan parts" : "Schedule"}</button>}
-      <button className="edit-dot" onClick={() => onEdit(task)} aria-label={`Edit ${task.title}`}>•••</button>
+      {!selectable && onMove && item.status !== "completed" && <button className="pill-action" onClick={() => onMove(task)}>{task.parts.length ? "Plan parts" : "Schedule"}</button>}
+      {!selectable && <button className="edit-dot" onClick={() => onEdit(task)} aria-label={`Edit ${task.title}`}>•••</button>}
     </div>
   );
 }
@@ -547,6 +556,9 @@ export default function Dashboard() {
   const [completionReason, setCompletionReason] = useState("");
   const [assigning, setAssigning] = useState<Task | null>(null);
   const [assignDate, setAssignDate] = useState(today);
+  const [bulkSelecting, setBulkSelecting] = useState(false);
+  const [selectedBacklogIds, setSelectedBacklogIds] = useState<string[]>([]);
+  const [bulkDate, setBulkDate] = useState(today);
   const [calendarCursor, setCalendarCursor] = useState(() => fromDateKey(today));
   const [selectedDate, setSelectedDate] = useState(today);
   const [reportRange, setReportRange] = useState<Range>("7D");
@@ -631,6 +643,7 @@ export default function Dashboard() {
   const backlog = useMemo(() => tasks.filter((task) => task.parts.length
     ? task.parts.some((part) => part.status !== "completed" && !part.scheduledDate)
     : task.status === "backlog").sort(sortTasksByPriority), [tasks]);
+  const selectedBacklogSet = useMemo(() => new Set(selectedBacklogIds), [selectedBacklogIds]);
   const completedToday = todayTasks.filter((item) => item.status === "completed").length;
   const plannedToday = todayTasks.reduce((sum, item) => sum + item.estimateMinutes, 0);
   const remainingTodayTasks = useMemo(() => todayTasks.filter((item) => item.status !== "completed"), [todayTasks]);
@@ -640,6 +653,11 @@ export default function Dashboard() {
   const weeklyTotals = useMemo(() => Object.fromEntries(KPI_DEFS.map((kpi) => [kpi.code, weeklyCompleted.filter((task) => task.kpiCode === kpi.code).reduce((sum, task) => sum + task.kpiUnits, 0)])), [weeklyCompleted]);
   const selectedKpiTasks = selectedKpi ? weeklyCompleted.filter((task) => task.kpiCode === selectedKpi.code) : [];
   const activeChannels = channels.filter((channel) => channel.active);
+
+  useEffect(() => {
+    const backlogIds = new Set(backlog.map((task) => task.id));
+    setSelectedBacklogIds((current) => current.filter((id) => backlogIds.has(id)));
+  }, [backlog]);
 
   const calendarDays = useMemo(() => {
     const first = new Date(calendarCursor.getFullYear(), calendarCursor.getMonth(), 1, 12);
@@ -814,6 +832,25 @@ export default function Dashboard() {
     if (!ok) await loadDashboard();
   }
 
+  function toggleBacklogSelection(task: Task) {
+    setSelectedBacklogIds((current) => current.includes(task.id) ? current.filter((id) => id !== task.id) : [...current, task.id]);
+  }
+
+  function stopBulkSelecting() {
+    setBulkSelecting(false);
+    setSelectedBacklogIds([]);
+  }
+
+  async function bulkScheduleTasks() {
+    if (!selectedBacklogIds.length) {
+      setToast("Select at least one task to schedule.");
+      return;
+    }
+    const count = selectedBacklogIds.length;
+    const ok = await request({ action: "bulk_assign_tasks", ids: selectedBacklogIds, scheduledDate: bulkDate }, `${count} ${count === 1 ? "task" : "tasks"} scheduled for ${formatDay(bulkDate)}.`);
+    if (ok) stopBulkSelecting();
+  }
+
   const taskCallbacks = {
     onComplete: openCompletion,
     onEdit: openEditTask,
@@ -893,8 +930,8 @@ export default function Dashboard() {
         </section>}
 
         {view === "brain" && <section className="page-view view-enter">
-          <div className="page-heading"><div><span className="eyebrow">ALWAYS AVAILABLE</span><h2>Brain dump</h2><p>Capture first. Decide when it belongs on your schedule later.</p></div><button className="secondary-button" onClick={() => openNewTask(null)}>＋ Capture a task</button></div>
-          <div className="brain-layout"><div className="brain-card"><div className="brain-summary"><div><strong>{backlog.length}</strong><span>Unscheduled tasks</span></div><p>Choose “Schedule” on any item to give it a home on your calendar.</p></div><div className="brain-list">{!backlog.length && <div className="empty-state"><span>✓</span><strong>Your mind is clear.</strong><p>Everything has a place—or it’s already done.</p></div>}{backlog.map((task) => <TaskRow key={task.id} item={taskWorkItem(task)} {...taskCallbacks} onMove={(item) => { if (item.parts.length) openEditTask(item); else { setAssigning(item); setAssignDate(today); } }} />)}</div></div><aside className="capture-note"><span>◇</span><h3>A softer place to start</h3><p>Not every idea needs a date right away. Capture it here, then pull it into a day when its priority becomes clear.</p><button onClick={() => openNewTask(null)}>Quick capture</button></aside></div>
+          <div className="page-heading brain-page-heading"><div><span className="eyebrow">ALWAYS AVAILABLE</span><h2>Brain dump</h2><p>Capture first. Decide when it belongs on your schedule later.</p></div><div className="brain-heading-actions">{backlog.length > 0 && <button type="button" className={`brain-select-button ${bulkSelecting ? "active" : ""}`} aria-pressed={bulkSelecting} onClick={() => bulkSelecting ? stopBulkSelecting() : setBulkSelecting(true)}>{bulkSelecting ? "Cancel selection" : "✓ Select tasks"}</button>}<button className="secondary-button" onClick={() => openNewTask(null)}>＋ Capture a task</button></div></div>
+          <div className="brain-layout"><div className="brain-card"><div className="brain-summary"><div><strong>{backlog.length}</strong><span>Unscheduled tasks</span></div><p>{bulkSelecting ? "Tap each task you want to place on the same day." : "Choose “Schedule” on any item, or select several tasks to plan them together."}</p></div>{bulkSelecting && <div className="bulk-schedule-bar"><div className="bulk-selection-count"><strong>{selectedBacklogIds.length}</strong><span>{selectedBacklogIds.length === 1 ? "task selected" : "tasks selected"}</span><button type="button" onClick={() => setSelectedBacklogIds(selectedBacklogIds.length === backlog.length ? [] : backlog.map((task) => task.id))}>{selectedBacklogIds.length === backlog.length ? "Clear all" : "Select all"}</button></div><label>Schedule on<input type="date" required value={bulkDate} onChange={(event) => setBulkDate(event.target.value)} /></label><button type="button" className="bulk-schedule-button" disabled={saving || !selectedBacklogIds.length || !bulkDate} onClick={() => void bulkScheduleTasks()}>Schedule {selectedBacklogIds.length || "selected"}</button><small>For split tasks, every unfinished unscheduled part will be placed on this day.</small></div>}<div className="brain-list">{!backlog.length && <div className="empty-state"><span>✓</span><strong>Your mind is clear.</strong><p>Everything has a place—or it’s already done.</p></div>}{backlog.map((task) => <TaskRow key={task.id} item={taskWorkItem(task)} {...taskCallbacks} selectable={bulkSelecting} selected={selectedBacklogSet.has(task.id)} onSelect={toggleBacklogSelection} onMove={(item) => { if (item.parts.length) openEditTask(item); else { setAssigning(item); setAssignDate(today); } }} />)}</div></div><aside className="capture-note"><span>◇</span><h3>A softer place to start</h3><p>Not every idea needs a date right away. Capture it here, then pull it into a day when its priority becomes clear.</p><button onClick={() => openNewTask(null)}>Quick capture</button></aside></div>
         </section>}
 
         {view === "reports" && <section className="page-view view-enter">
