@@ -14,6 +14,22 @@ function dateKey(offsetDays = 0) {
   return date.toISOString().slice(0, 10);
 }
 
+async function ensureKpiLinksColumn(database: D1Database, table: "tasks" | "recurring_tasks") {
+  const tableInfo = await database.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>();
+  if (!tableInfo.results?.length) return;
+  if (!tableInfo.results.some((column) => column.name === "kpi_links")) {
+    await database.prepare(`ALTER TABLE ${table} ADD COLUMN kpi_links TEXT`).run();
+  }
+  await database.prepare(`
+    UPDATE ${table}
+    SET kpi_links = CASE
+      WHEN kpi_code IS NULL THEN '[]'
+      ELSE json_array(json_object('code', kpi_code, 'units', MAX(1, kpi_units)))
+    END
+    WHERE kpi_links IS NULL OR (kpi_links = '[]' AND kpi_code IS NOT NULL)
+  `).run();
+}
+
 export async function ensureDashboardSchema() {
   const database = getDashboardD1();
   await database.batch([
@@ -29,6 +45,7 @@ export async function ensureDashboardSchema() {
         discrepancy_reason TEXT NOT NULL DEFAULT '',
         kpi_code TEXT,
         kpi_units INTEGER NOT NULL DEFAULT 1,
+        kpi_links TEXT NOT NULL DEFAULT '[]',
         priority TEXT NOT NULL DEFAULT 'medium',
         sort_order INTEGER NOT NULL DEFAULT 0,
         completed_at TEXT,
@@ -69,6 +86,9 @@ export async function ensureDashboardSchema() {
     database.prepare("CREATE INDEX IF NOT EXISTS idx_tasks_completed_at ON tasks(completed_at)"),
     database.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_logs_date ON daily_logs(log_date)"),
   ]);
+
+  await ensureKpiLinksColumn(database, "tasks");
+  await ensureKpiLinksColumn(database, "recurring_tasks");
 
   const channelSeed = [
     ["instagram", "Instagram", "IG", 1, 1],

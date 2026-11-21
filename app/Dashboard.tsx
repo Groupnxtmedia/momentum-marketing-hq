@@ -7,6 +7,7 @@ type Range = "7D" | "4W" | "12W";
 type ThemeMode = "light" | "dark";
 type Priority = "urgent" | "high" | "medium" | "low";
 type RecurrenceCadence = "none" | "daily" | "weekdays" | "weekly" | "custom";
+type KpiLink = { code: string; units: number };
 
 type TaskPart = {
   id: string;
@@ -33,6 +34,7 @@ type Task = {
   discrepancyReason: string;
   kpiCode: string | null;
   kpiUnits: number;
+  kpis: KpiLink[];
   priority: Priority;
   sortOrder: number;
   completedAt: string | null;
@@ -63,7 +65,7 @@ type DayLog = {
   completedCount: number;
   plannedMinutes: number;
   actualMinutes: number;
-  snapshot: Array<Pick<Task, "id" | "title" | "status" | "estimateMinutes" | "actualMinutes" | "discrepancyReason" | "kpiCode" | "kpiUnits"> & { priority?: Priority; kind?: "task" | "part"; partIndex?: number; partCount?: number }>;
+  snapshot: Array<Pick<Task, "id" | "title" | "status" | "estimateMinutes" | "actualMinutes" | "discrepancyReason" | "kpiCode" | "kpiUnits"> & { kpis?: KpiLink[]; priority?: Priority; kind?: "task" | "part"; partIndex?: number; partCount?: number }>;
   createdAt: string;
 };
 
@@ -75,8 +77,7 @@ type TaskDraft = {
   notes: string;
   scheduledDate: string;
   estimateMinutes: number;
-  kpiCode: string;
-  kpiUnits: number;
+  kpis: KpiLink[];
   priority: Priority;
   recurrenceId?: string;
   recurrenceCadence: RecurrenceCadence;
@@ -104,6 +105,19 @@ const KPI_DEFS = [
   { code: "BC", label: "Blogs Created", short: "Blogs", target: 3, tone: "green" },
   { code: "AR", label: "Ads Reviewed", short: "Reviewed", target: 7, tone: "amber" },
 ] as const;
+
+function normalizedKpis(item: { kpis?: KpiLink[]; kpiCode?: string | null; kpiUnits?: number }) {
+  if (Array.isArray(item.kpis)) {
+    return item.kpis.filter((link) => KPI_DEFS.some((definition) => definition.code === link.code));
+  }
+  return item.kpiCode && KPI_DEFS.some((definition) => definition.code === item.kpiCode)
+    ? [{ code: item.kpiCode, units: Math.max(1, Number(item.kpiUnits) || 1) }]
+    : [];
+}
+
+function kpiUnitsFor(item: { kpis?: KpiLink[]; kpiCode?: string | null; kpiUnits?: number }, code: string) {
+  return normalizedKpis(item).find((link) => link.code === code)?.units || 0;
+}
 
 const PRIORITY_DEFS: ReadonlyArray<{ value: Priority; label: string; short: string }> = [
   { value: "urgent", label: "Urgent", short: "Urgent" },
@@ -145,8 +159,7 @@ const emptyDraft: TaskDraft = {
   notes: "",
   scheduledDate: "",
   estimateMinutes: 30,
-  kpiCode: "",
-  kpiUnits: 1,
+  kpis: [],
   priority: "medium",
   recurrenceCadence: "none",
   recurrenceDays: [],
@@ -503,7 +516,7 @@ function TaskRow({ item, onComplete, onEdit, onReopen, onMove, compact = false, 
   const { task, part } = item;
   const isContainer = task.parts.length > 0 && !part;
   const completedParts = task.parts.filter((taskPart) => taskPart.status === "completed").length;
-  const taskKpi = KPI_DEFS.find((definition) => definition.code === task.kpiCode);
+  const taskKpis = normalizedKpis(task);
   const partNumber = part ? task.parts.findIndex((taskPart) => taskPart.id === part.id) + 1 : 0;
   const timing = item.status === "completed" ? `${formatMinutes(item.actualMinutes)} actual` : `${formatMinutes(item.estimateMinutes)} estimated`;
   const plainNotes = notesToPlainText(task.notes);
@@ -532,7 +545,7 @@ function TaskRow({ item, onComplete, onEdit, onReopen, onMove, compact = false, 
         <span className={`priority-badge priority-${normalizedPriority(task.priority)}`} title={`${PRIORITY_DEFS.find((item) => item.value === normalizedPriority(task.priority))?.label || "Medium Priority"} task`}>{priorityShortLabel(task.priority)}</span>
         {task.recurrenceCadence && <span className={`recurrence-badge ${task.recurrenceActive === false ? "is-ended" : ""}`} title="Recurring task">↻ {recurrenceLabel(task.recurrenceCadence, task.recurrenceDays, task.recurrenceActive)}</span>}
         {task.parts.length > 0 && <span className="parts-badge">{completedParts}/{task.parts.length} parts</span>}
-        {taskKpi && <span className={`task-kpi ${taskKpi.tone}`}>{taskKpi.code}{task.kpiUnits > 1 ? ` ×${task.kpiUnits}` : ""}</span>}
+        {!!taskKpis.length && <span className="task-kpi-list">{taskKpis.map((link) => { const definition = KPI_DEFS.find((item) => item.code === link.code); return definition ? <span className={`task-kpi ${definition.tone}`} key={link.code}>{link.code}{link.units > 1 ? ` ×${link.units}` : ""}</span> : null; })}</span>}
       </div>
       {!selectable && onMove && item.status !== "completed" && <button className="pill-action" onClick={() => onMove(task)}>{task.parts.length ? "Plan parts" : "Schedule"}</button>}
       {!selectable && <button className="edit-dot" onClick={() => onEdit(task)} aria-label={`Edit ${task.title}`}>•••</button>}
@@ -650,8 +663,8 @@ export default function Dashboard() {
   const remainingTodayMinutes = remainingTodayTasks.reduce((sum, item) => sum + item.estimateMinutes, 0);
   const weekStart = useMemo(() => startOfWeek(fromDateKey(today)), [today]);
   const weeklyCompleted = useMemo(() => tasks.filter((task) => task.status === "completed" && task.completedAt && new Date(task.completedAt) >= weekStart), [tasks, weekStart]);
-  const weeklyTotals = useMemo(() => Object.fromEntries(KPI_DEFS.map((kpi) => [kpi.code, weeklyCompleted.filter((task) => task.kpiCode === kpi.code).reduce((sum, task) => sum + task.kpiUnits, 0)])), [weeklyCompleted]);
-  const selectedKpiTasks = selectedKpi ? weeklyCompleted.filter((task) => task.kpiCode === selectedKpi.code) : [];
+  const weeklyTotals = useMemo(() => Object.fromEntries(KPI_DEFS.map((kpi) => [kpi.code, weeklyCompleted.reduce((sum, task) => sum + kpiUnitsFor(task, kpi.code), 0)])), [weeklyCompleted]);
+  const selectedKpiTasks = selectedKpi ? weeklyCompleted.filter((task) => kpiUnitsFor(task, selectedKpi.code) > 0) : [];
   const activeChannels = channels.filter((channel) => channel.active);
 
   useEffect(() => {
@@ -707,8 +720,7 @@ export default function Dashboard() {
       notes: task.notes,
       scheduledDate: task.scheduledDate || "",
       estimateMinutes: task.estimateMinutes,
-      kpiCode: KPI_DEFS.some((definition) => definition.code === task.kpiCode) ? task.kpiCode || "" : "",
-      kpiUnits: task.kpiUnits,
+      kpis: normalizedKpis(task),
       priority: normalizedPriority(task.priority),
       recurrenceId: task.recurrenceId || undefined,
       recurrenceCadence: task.recurrenceCadence || "none",
@@ -778,6 +790,23 @@ export default function Dashboard() {
     });
   }
 
+  function toggleDraftKpi(code: string) {
+    if (!taskDraft) return;
+    const selected = taskDraft.kpis.some((link) => link.code === code);
+    setTaskDraft({
+      ...taskDraft,
+      kpis: selected ? taskDraft.kpis.filter((link) => link.code !== code) : [...taskDraft.kpis, { code, units: 1 }],
+    });
+  }
+
+  function updateDraftKpiUnits(code: string, units: number) {
+    if (!taskDraft) return;
+    setTaskDraft({
+      ...taskDraft,
+      kpis: taskDraft.kpis.map((link) => link.code === code ? { ...link, units: Math.max(1, Math.min(100, units || 1)) } : link),
+    });
+  }
+
   async function saveTask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!taskDraft) return;
@@ -785,7 +814,6 @@ export default function Dashboard() {
       action: taskDraft.id ? "update_task" : "create_task",
       ...taskDraft,
       scheduledDate: taskDraft.scheduledDate || null,
-      kpiCode: taskDraft.kpiCode || null,
       today,
       parts: taskDraft.parts.map((part) => ({ ...part, scheduledDate: part.scheduledDate || null })),
     }, taskDraft.id ? "Task updated." : taskDraft.recurrenceCadence !== "none" ? "Recurring task added to your calendar." : taskDraft.scheduledDate ? "Task added to your plan." : "Task captured in your brain dump.");
@@ -938,12 +966,12 @@ export default function Dashboard() {
           <div className="page-heading report-heading"><div><span className="eyebrow">PERFORMANCE</span><h2>Productivity reports</h2><p>See output, focus, and estimation quality across different time horizons.</p></div><div className="range-toggle">{(["7D", "4W", "12W"] as Range[]).map((range) => <button className={reportRange === range ? "active" : ""} key={range} onClick={() => setReportRange(range)}>{range}</button>)}</div></div>
           <div className="report-summary"><article><span>Successful submissions</span><strong>{rangeTasks.length}</strong><small>tasks and completed parts</small></article><article><span>Focused time</span><strong>{formatMinutes(rangeActual)}</strong><small>{formatMinutes(rangePlanned)} planned</small></article><article><span>Estimate accuracy</span><strong>{estimateAccuracy}%</strong><small>{rangeActual <= rangePlanned ? "At or under plan" : `${formatMinutes(rangeActual - rangePlanned)} over plan`}</small></article><article><span>Active channels</span><strong>{activeChannels.length}</strong><small>of {channels.length} available</small></article></div>
           <div className="report-grid"><section className="chart-card"><div className="section-heading"><div><span className="eyebrow">OUTPUT TREND</span><h2>Completed tasks</h2></div><span className="legend"><i /> Completions</span></div><div className="bar-chart">{chartBars.map((bar) => <div className="chart-column" key={bar.label}><span>{bar.value || ""}</span><div><i style={{ height: `${bar.value ? Math.max(12, bar.value / chartMax * 100) : 4}%` }} /></div><small>{bar.label}</small></div>)}</div></section><section className="accuracy-card"><span className="eyebrow">PLANNING SIGNAL</span><div className="accuracy-ring" style={{ background: `conic-gradient(#399d68 ${estimateAccuracy * 3.6}deg,#e6efe9 0)` }}><i><strong>{estimateAccuracy}%</strong><small>accurate</small></i></div><h3>Your estimates are learning.</h3><p>Use discrepancy notes to spot repeat blockers and make tomorrow’s plan more realistic.</p></section></div>
-          <section className="kpi-breakdown"><div className="section-heading"><div><span className="eyebrow">KPI CONTRIBUTION</span><h2>Work tied to department outcomes</h2></div><small>{reportRange} view</small></div><div className="kpi-report-grid">{KPI_DEFS.map((kpi) => { const completedParents = tasks.filter((task) => task.status === "completed" && task.completedAt && new Date(task.completedAt) >= reportStart); const value = completedParents.filter((task) => task.kpiCode === kpi.code).reduce((sum, task) => sum + task.kpiUnits, 0); const max = Math.max(1, ...KPI_DEFS.map((item) => completedParents.filter((task) => task.kpiCode === item.code).reduce((sum, task) => sum + task.kpiUnits, 0))); return <article key={kpi.code}><div><span className={`kpi-code ${kpi.tone}`}>{kpi.code}</span><strong>{value}</strong></div><p>{kpi.label}</p><div className="report-progress"><i className={kpi.tone} style={{ width: `${value / max * 100}%` }} /></div></article>; })}</div></section>
+          <section className="kpi-breakdown"><div className="section-heading"><div><span className="eyebrow">KPI CONTRIBUTION</span><h2>Work tied to department outcomes</h2></div><small>{reportRange} view</small></div><div className="kpi-report-grid">{KPI_DEFS.map((kpi) => { const completedParents = tasks.filter((task) => task.status === "completed" && task.completedAt && new Date(task.completedAt) >= reportStart); const value = completedParents.reduce((sum, task) => sum + kpiUnitsFor(task, kpi.code), 0); const max = Math.max(1, ...KPI_DEFS.map((item) => completedParents.reduce((sum, task) => sum + kpiUnitsFor(task, item.code), 0))); return <article key={kpi.code}><div><span className={`kpi-code ${kpi.tone}`}>{kpi.code}</span><strong>{value}</strong></div><p>{kpi.label}</p><div className="report-progress"><i className={kpi.tone} style={{ width: `${value / max * 100}%` }} /></div></article>; })}</div></section>
         </section>}
 
         {view === "logs" && <section className="page-view view-enter">
           <div className="page-heading"><div><span className="eyebrow">YOUR RECORD</span><h2>Daily logs</h2><p>A durable timeline of what was assigned, finished, and learned.</p></div><button className="secondary-button" onClick={() => void generateLog()}>Generate today’s log</button></div>
-          <div className="log-list">{!logs.length && <div className="log-empty"><span>≡</span><h3>No daily logs yet</h3><p>At the end of a workday, generate a log to tally the plan and carry unfinished work forward.</p><button onClick={() => void generateLog()}>Generate today’s log</button></div>}{logs.map((log) => { const percent = log.totalAssigned ? Math.round(log.completedCount / log.totalAssigned * 100) : 0; return <details className="log-card" key={log.id}><summary><div className="log-date"><span>{fromDateKey(log.logDate).toLocaleDateString("en-CA", { month: "short" }).toUpperCase()}</span><strong>{fromDateKey(log.logDate).getDate()}</strong></div><div className="log-title"><strong>{formatDay(log.logDate, true)}</strong><small>{log.completedCount} of {log.totalAssigned} tasks completed</small></div><div className="log-stat"><strong>{percent}%</strong><small>completion</small></div><div className="log-stat"><strong>{formatMinutes(log.actualMinutes)}</strong><small>focused time</small></div><span className="log-chevron">⌄</span></summary><div className="log-details">{log.snapshot.map((task) => <div key={task.id}><span className={`mini-check ${task.status === "completed" ? "done" : ""}`}>{task.status === "completed" ? "✓" : ""}</span><p><strong>{task.title}</strong><small>{formatMinutes(task.estimateMinutes)} planned · {task.status === "completed" ? `${formatMinutes(task.actualMinutes)} actual` : "Moved to brain dump"}</small>{task.discrepancyReason && <em>“{task.discrepancyReason}”</em>}</p><div className="task-labels"><span className={`priority-badge priority-${normalizedPriority(task.priority)}`}>{priorityShortLabel(task.priority)}</span>{KPI_DEFS.some((definition) => definition.code === task.kpiCode) && <span className="task-kpi">{task.kpiCode}</span>}</div></div>)}</div></details>; })}</div>
+          <div className="log-list">{!logs.length && <div className="log-empty"><span>≡</span><h3>No daily logs yet</h3><p>At the end of a workday, generate a log to tally the plan and carry unfinished work forward.</p><button onClick={() => void generateLog()}>Generate today’s log</button></div>}{logs.map((log) => { const percent = log.totalAssigned ? Math.round(log.completedCount / log.totalAssigned * 100) : 0; return <details className="log-card" key={log.id}><summary><div className="log-date"><span>{fromDateKey(log.logDate).toLocaleDateString("en-CA", { month: "short" }).toUpperCase()}</span><strong>{fromDateKey(log.logDate).getDate()}</strong></div><div className="log-title"><strong>{formatDay(log.logDate, true)}</strong><small>{log.completedCount} of {log.totalAssigned} tasks completed</small></div><div className="log-stat"><strong>{percent}%</strong><small>completion</small></div><div className="log-stat"><strong>{formatMinutes(log.actualMinutes)}</strong><small>focused time</small></div><span className="log-chevron">⌄</span></summary><div className="log-details">{log.snapshot.map((task) => <div key={task.id}><span className={`mini-check ${task.status === "completed" ? "done" : ""}`}>{task.status === "completed" ? "✓" : ""}</span><p><strong>{task.title}</strong><small>{formatMinutes(task.estimateMinutes)} planned · {task.status === "completed" ? `${formatMinutes(task.actualMinutes)} actual` : "Moved to brain dump"}</small>{task.discrepancyReason && <em>“{task.discrepancyReason}”</em>}</p><div className="task-labels"><span className={`priority-badge priority-${normalizedPriority(task.priority)}`}>{priorityShortLabel(task.priority)}</span>{normalizedKpis(task).map((link) => <span className="task-kpi" key={link.code}>{link.code}{link.units > 1 ? ` ×${link.units}` : ""}</span>)}</div></div>)}</div></details>; })}</div>
         </section>}
       </section>
 
@@ -980,7 +1008,12 @@ export default function Dashboard() {
             </article>)}</div>
             <p className="split-kpi-note">Each finished part counts as a successful submission. KPI units are credited once, when the full task is complete.</p>
           </section>}
-          <div className="field-grid field-grid-three"><label>Priority<select value={taskDraft.priority} onChange={(event) => setTaskDraft({ ...taskDraft, priority: event.target.value as Priority })}>{PRIORITY_DEFS.map((priority) => <option key={priority.value} value={priority.value}>{priority.label}</option>)}</select></label><label>KPI link<select value={taskDraft.kpiCode} onChange={(event) => setTaskDraft({ ...taskDraft, kpiCode: event.target.value })}><option value="">No KPI</option>{KPI_DEFS.map((kpi) => <option key={kpi.code} value={kpi.code}>{kpi.code} · {kpi.label}</option>)}</select></label><label>KPI units<input type="number" min="1" max="100" disabled={!taskDraft.kpiCode} value={taskDraft.kpiUnits} onChange={(event) => setTaskDraft({ ...taskDraft, kpiUnits: Number(event.target.value) })} /></label></div>
+          <div className="field-grid"><label>Priority<select value={taskDraft.priority} onChange={(event) => setTaskDraft({ ...taskDraft, priority: event.target.value as Priority })}>{PRIORITY_DEFS.map((priority) => <option key={priority.value} value={priority.value}>{priority.label}</option>)}</select></label><div className="kpi-selection-summary"><span>KPI credit</span><strong>{taskDraft.kpis.length ? `${taskDraft.kpis.length} ${taskDraft.kpis.length === 1 ? "type" : "types"} selected` : "No KPI selected"}</strong><small>One completed task can advance every selected KPI.</small></div></div>
+          <section className="kpi-selector" aria-labelledby="kpi-selector-title">
+            <div className="kpi-selector-heading"><div><span className="eyebrow">KPI CONTRIBUTIONS</span><strong id="kpi-selector-title">Select every outcome this task supports</strong></div><small>{taskDraft.kpis.length}/10 selected</small></div>
+            <div className="kpi-choice-grid">{KPI_DEFS.map((kpi) => { const selected = taskDraft.kpis.some((link) => link.code === kpi.code); return <button type="button" key={kpi.code} className={selected ? "is-selected" : ""} aria-pressed={selected} onClick={() => toggleDraftKpi(kpi.code)}><span className={`kpi-code ${kpi.tone}`}>{kpi.code}</span><span>{kpi.label}</span><i>{selected ? "✓" : "+"}</i></button>; })}</div>
+            {!!taskDraft.kpis.length && <div className="kpi-units-list"><span className="kpi-units-heading">Units credited when complete</span>{taskDraft.kpis.map((link) => { const definition = KPI_DEFS.find((item) => item.code === link.code); return <label key={link.code}><span className={`kpi-code ${definition?.tone || "green"}`}>{link.code}</span><span>{definition?.label || link.code}</span><input type="number" min="1" max="100" aria-label={`${definition?.label || link.code} units`} value={link.units} onChange={(event) => updateDraftKpiUnits(link.code, Number(event.target.value))} /></label>; })}</div>}
+          </section>
           <div className="modal-actions">{taskDraft.id && <button type="button" className="danger-link" disabled={saving} onClick={() => void deleteTask()}>Delete task</button>}<button type="button" className="ghost-button" onClick={() => setTaskDraft(null)}>Cancel</button><button className="primary" disabled={saving || (taskDraft.recurrenceCadence === "custom" && !taskDraft.recurrenceDays.length)}>{saving ? "Saving…" : "Save task"}</button></div>
         </form>
       </div>}
@@ -991,7 +1024,7 @@ export default function Dashboard() {
 
       {channelEditor && <div className="modal-backdrop" role="presentation"><section className="modal channel-modal"><div className="modal-header"><div><span className="eyebrow">CHANNEL STATUS</span><h2>Active platforms</h2><p>Track the channel footprint your department is building toward.</p></div><button type="button" onClick={() => setChannelEditor(false)} aria-label="Close">×</button></div><div className="channel-options">{channels.map((channel) => <button key={channel.id} className={channel.active ? "active" : ""} onClick={() => void request({ action: "toggle_channel", id: channel.id, active: !channel.active }, `${channel.name} ${channel.active ? "deactivated" : "activated"}.`)}><span>{channel.shortLabel}</span><div><strong>{channel.name}</strong><small>{channel.active ? "Active" : "Inactive"}</small></div><i>{channel.active ? "✓" : "+"}</i></button>)}</div></section></div>}
 
-      {selectedKpi && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedKpi(null); }}><section className="modal kpi-detail-modal"><div className="modal-header"><div><span className="eyebrow">THIS WEEK · {selectedKpi.code}</span><h2>{selectedKpi.label}</h2><p>Every completed task that contributed to this KPI since {weekStart.toLocaleDateString("en-CA", { month: "short", day: "numeric" })}.</p></div><button type="button" onClick={() => setSelectedKpi(null)} aria-label="Close">×</button></div><div className="kpi-detail-total"><span className={`kpi-code ${selectedKpi.tone}`}>{selectedKpi.code}</span><div><strong>{Number(weeklyTotals[selectedKpi.code] || 0)}</strong><small>Total KPI units from {selectedKpiTasks.length} {selectedKpiTasks.length === 1 ? "task" : "tasks"}</small></div></div><div className="kpi-task-breakdown">{!selectedKpiTasks.length && <div className="kpi-detail-empty"><strong>No contributions yet this week.</strong><p>Complete a task tagged {selectedKpi.code} and it will appear here automatically.</p></div>}{selectedKpiTasks.map((task) => <article key={task.id}><span className={`task-kpi ${selectedKpi.tone}`}>{selectedKpi.code}{task.kpiUnits > 1 ? ` ×${task.kpiUnits}` : ""}</span><div><strong>{task.title}</strong><small>{task.completedAt ? new Date(task.completedAt).toLocaleDateString("en-CA", { weekday: "short", month: "short", day: "numeric" }) : "Completed this week"} · {formatMinutes(task.actualMinutes)} actual</small></div><b>+{task.kpiUnits}</b></article>)}</div><button className="kpi-detail-close" type="button" onClick={() => setSelectedKpi(null)}>Done</button></section></div>}
+      {selectedKpi && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedKpi(null); }}><section className="modal kpi-detail-modal"><div className="modal-header"><div><span className="eyebrow">THIS WEEK · {selectedKpi.code}</span><h2>{selectedKpi.label}</h2><p>Every completed task that contributed to this KPI since {weekStart.toLocaleDateString("en-CA", { month: "short", day: "numeric" })}.</p></div><button type="button" onClick={() => setSelectedKpi(null)} aria-label="Close">×</button></div><div className="kpi-detail-total"><span className={`kpi-code ${selectedKpi.tone}`}>{selectedKpi.code}</span><div><strong>{Number(weeklyTotals[selectedKpi.code] || 0)}</strong><small>Total KPI units from {selectedKpiTasks.length} {selectedKpiTasks.length === 1 ? "task" : "tasks"}</small></div></div><div className="kpi-task-breakdown">{!selectedKpiTasks.length && <div className="kpi-detail-empty"><strong>No contributions yet this week.</strong><p>Complete a task tagged {selectedKpi.code} and it will appear here automatically.</p></div>}{selectedKpiTasks.map((task) => { const units = kpiUnitsFor(task, selectedKpi.code); return <article key={task.id}><span className={`task-kpi ${selectedKpi.tone}`}>{selectedKpi.code}{units > 1 ? ` ×${units}` : ""}</span><div><strong>{task.title}</strong><small>{task.completedAt ? new Date(task.completedAt).toLocaleDateString("en-CA", { weekday: "short", month: "short", day: "numeric" }) : "Completed this week"} · {formatMinutes(task.actualMinutes)} actual</small></div><b>+{units}</b></article>; })}</div><button className="kpi-detail-close" type="button" onClick={() => setSelectedKpi(null)}>Done</button></section></div>}
 
       {toast && <div className="toast" role="status">{toast}</div>}
     </main>

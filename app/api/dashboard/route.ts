@@ -17,6 +17,7 @@ const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 const recurrenceHorizonDays = 90;
 
 type RecurrenceCadence = "daily" | "weekdays" | "weekly" | "custom";
+type KpiLink = { code: string; units: number };
 type RecurringTemplate = {
   id: string;
   title: string;
@@ -27,6 +28,7 @@ type RecurringTemplate = {
   estimateMinutes: number;
   kpiCode: string | null;
   kpiUnits: number;
+  kpis: KpiLink[];
   priority: string;
 };
 
@@ -43,6 +45,7 @@ type Payload = {
   discrepancyReason?: string;
   kpiCode?: string | null;
   kpiUnits?: number;
+  kpis?: Array<{ code?: string; units?: number }>;
   priority?: string;
   date?: string;
   active?: boolean;
@@ -65,6 +68,29 @@ function cleanMinutes(value: unknown, fallback = 30) {
 function cleanIds(value: unknown) {
   if (!Array.isArray(value)) return [];
   return [...new Set(value.filter((id): id is string => typeof id === "string" && id.trim().length > 0).map((id) => id.trim()))].slice(0, 200);
+}
+
+function cleanKpis(value: unknown, legacyCode?: unknown, legacyUnits?: unknown): KpiLink[] {
+  if (Array.isArray(value)) {
+    const unique = new Map<string, KpiLink>();
+    for (const item of value.slice(0, kpiCodes.size)) {
+      if (!item || typeof item !== "object") continue;
+      const code = "code" in item && typeof item.code === "string" ? item.code : "";
+      if (!kpiCodes.has(code) || unique.has(code)) continue;
+      unique.set(code, { code, units: Math.max(1, Math.min(100, Number("units" in item ? item.units : 1) || 1)) });
+    }
+    return [...unique.values()];
+  }
+  return typeof legacyCode === "string" && kpiCodes.has(legacyCode)
+    ? [{ code: legacyCode, units: Math.max(1, Math.min(100, Number(legacyUnits) || 1)) }]
+    : [];
+}
+
+function kpisFromRow(row: Record<string, unknown>) {
+  if (typeof row.kpiLinks === "string") {
+    try { return cleanKpis(JSON.parse(row.kpiLinks)); } catch { /* fall through to the legacy columns */ }
+  }
+  return cleanKpis(undefined, row.kpiCode, row.kpiUnits);
 }
 
 function addDateDays(value: string, days: number) {
@@ -102,6 +128,7 @@ function recurrenceFromPayload(payload: Payload, values: {
   estimateMinutes: number;
   kpiCode: string | null;
   kpiUnits: number;
+  kpis: KpiLink[];
   priority: string;
 }) {
   if (!payload.recurrenceCadence || payload.recurrenceCadence === "none") return null;
@@ -118,6 +145,7 @@ function recurrenceFromPayload(payload: Payload, values: {
     estimateMinutes: values.estimateMinutes,
     kpiCode: values.kpiCode,
     kpiUnits: values.kpiUnits,
+    kpis: values.kpis,
     priority: values.priority,
   } satisfies RecurringTemplate;
 }
@@ -125,10 +153,10 @@ function recurrenceFromPayload(payload: Payload, values: {
 async function insertRecurringTemplate(database: D1, template: RecurringTemplate) {
   await database.prepare(`
     INSERT INTO recurring_tasks (id, title, notes, cadence, days_of_week, starts_on,
-      estimate_minutes, kpi_code, kpi_units, priority, active)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+      estimate_minutes, kpi_code, kpi_units, kpi_links, priority, active)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
   `).bind(template.id, template.title, template.notes, template.cadence, JSON.stringify(template.daysOfWeek),
-    template.startsOn, template.estimateMinutes, template.kpiCode, template.kpiUnits, template.priority).run();
+    template.startsOn, template.estimateMinutes, template.kpiCode, template.kpiUnits, JSON.stringify(template.kpis), template.priority).run();
 }
 
 async function materializeRecurringTemplate(database: D1, template: RecurringTemplate, fromDate: string, throughDate: string) {
@@ -139,13 +167,13 @@ async function materializeRecurringTemplate(database: D1, template: RecurringTem
     const taskId = `rec:${template.id}:${occurrenceDate}`;
     statements.push(database.prepare(`
       INSERT OR IGNORE INTO tasks (id, title, notes, scheduled_date, status, estimate_minutes,
-        kpi_code, kpi_units, priority, sort_order)
-      SELECT ?, ?, ?, ?, 'planned', ?, ?, ?, ?, 0
+        kpi_code, kpi_units, kpi_links, priority, sort_order)
+      SELECT ?, ?, ?, ?, 'planned', ?, ?, ?, ?, ?, 0
       WHERE NOT EXISTS (
         SELECT 1 FROM recurring_task_occurrences WHERE recurring_task_id = ? AND occurrence_date = ?
       )
     `).bind(taskId, template.title, template.notes, occurrenceDate, template.estimateMinutes,
-      template.kpiCode, template.kpiUnits, template.priority, template.id, occurrenceDate));
+      template.kpiCode, template.kpiUnits, JSON.stringify(template.kpis), template.priority, template.id, occurrenceDate));
     statements.push(database.prepare(`
       INSERT OR IGNORE INTO recurring_task_occurrences (id, recurring_task_id, task_id, occurrence_date)
       SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ?)
@@ -161,7 +189,7 @@ async function materializeActiveRecurrences(database: D1, today: string) {
     SELECT recurring.id, recurring.title, recurring.notes, recurring.cadence,
       recurring.days_of_week AS daysOfWeek, recurring.starts_on AS startsOn,
       recurring.estimate_minutes AS estimateMinutes, recurring.kpi_code AS kpiCode,
-      recurring.kpi_units AS kpiUnits, recurring.priority,
+      recurring.kpi_units AS kpiUnits, recurring.kpi_links AS kpiLinks, recurring.priority,
       MAX(occurrence.occurrence_date) AS lastOccurrenceDate
     FROM recurring_tasks recurring
     LEFT JOIN recurring_task_occurrences occurrence ON occurrence.recurring_task_id = recurring.id
@@ -183,6 +211,7 @@ async function materializeActiveRecurrences(database: D1, today: string) {
       estimateMinutes: Number(row.estimateMinutes),
       kpiCode: row.kpiCode ? String(row.kpiCode) : null,
       kpiUnits: Number(row.kpiUnits),
+      kpis: kpisFromRow(row),
       priority: String(row.priority || "medium"),
     };
     const nextUncreatedDate = row.lastOccurrenceDate ? addDateDays(String(row.lastOccurrenceDate), 1) : template.startsOn;
@@ -199,6 +228,7 @@ function parseTask(row: Record<string, unknown>) {
     estimateMinutes: Number(row.estimateMinutes),
     actualMinutes: row.actualMinutes === null ? null : Number(row.actualMinutes),
     kpiUnits: Number(row.kpiUnits),
+    kpis: kpisFromRow(row),
     sortOrder: Number(row.sortOrder),
     recurrenceDays,
     recurrenceActive: row.recurrenceActive === null || row.recurrenceActive === undefined ? null : Boolean(row.recurrenceActive),
@@ -266,7 +296,8 @@ export async function GET(request: Request) {
         SELECT t.id, t.title, t.notes, t.scheduled_date AS scheduledDate, t.status,
           t.estimate_minutes AS estimateMinutes, t.actual_minutes AS actualMinutes,
           t.discrepancy_reason AS discrepancyReason, t.kpi_code AS kpiCode,
-          t.kpi_units AS kpiUnits, t.priority, t.sort_order AS sortOrder, t.completed_at AS completedAt,
+          t.kpi_units AS kpiUnits, t.kpi_links AS kpiLinks, t.priority,
+          t.sort_order AS sortOrder, t.completed_at AS completedAt,
           t.created_at AS createdAt, t.updated_at AS updatedAt,
           occurrence.recurring_task_id AS recurrenceId, occurrence.occurrence_date AS recurrenceDate,
           recurring.cadence AS recurrenceCadence, recurring.days_of_week AS recurrenceDays,
@@ -309,6 +340,9 @@ export async function GET(request: Request) {
       logs: (logRows.results || []).map((row) => {
         let snapshot: unknown[] = [];
         try { snapshot = JSON.parse(String(row.snapshot || "[]")); } catch { snapshot = []; }
+        snapshot = snapshot.map((item) => item && typeof item === "object"
+          ? { ...item, kpis: kpisFromRow(item as Record<string, unknown>) }
+          : item);
         return { ...row, snapshot };
       }),
       channels: (channelRows.results || []).map((row) => ({ ...row, active: Boolean(row.active) })),
@@ -334,10 +368,11 @@ export async function POST(request: Request) {
       const scheduledDates = parts.map((part) => part.scheduledDate).filter((date): date is string => Boolean(date)).sort();
       const scheduledDate = parts.length ? scheduledDates[0] || null : standaloneDate;
       const estimate = parts.length ? parts.reduce((sum, part) => sum + part.estimateMinutes, 0) : cleanMinutes(payload.estimateMinutes);
-      const kpiCode = payload.kpiCode && kpiCodes.has(payload.kpiCode) ? payload.kpiCode : null;
-      const kpiUnits = Math.max(1, Math.min(100, Number(payload.kpiUnits) || 1));
+      const kpis = cleanKpis(payload.kpis, payload.kpiCode, payload.kpiUnits);
+      const kpiCode = kpis[0]?.code || null;
+      const kpiUnits = kpis[0]?.units || 1;
       const priority = payload.priority && priorities.has(payload.priority) ? payload.priority : "medium";
-      const recurrence = recurrenceFromPayload(payload, { title, notes, scheduledDate, estimateMinutes: estimate, kpiCode, kpiUnits, priority });
+      const recurrence = recurrenceFromPayload(payload, { title, notes, scheduledDate, estimateMinutes: estimate, kpiCode, kpiUnits, kpis, priority });
       if (recurrence && parts.length) return Response.json({ error: "Recurring tasks must be completed in one session. Remove the task split first." }, { status: 400 });
 
       if (recurrence) {
@@ -349,9 +384,9 @@ export async function POST(request: Request) {
         const taskId = crypto.randomUUID();
         const max = await database.prepare("SELECT COALESCE(MAX(sort_order), 0) AS value FROM tasks WHERE scheduled_date IS ?").bind(scheduledDate).first<{ value: number }>();
         const statements = [database.prepare(`
-          INSERT INTO tasks (id, title, notes, scheduled_date, status, estimate_minutes, kpi_code, kpi_units, priority, sort_order)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).bind(taskId, title, notes, scheduledDate, scheduledDate ? "planned" : "backlog", estimate, kpiCode, kpiUnits, priority, Number(max?.value || 0) + 1)];
+          INSERT INTO tasks (id, title, notes, scheduled_date, status, estimate_minutes, kpi_code, kpi_units, kpi_links, priority, sort_order)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).bind(taskId, title, notes, scheduledDate, scheduledDate ? "planned" : "backlog", estimate, kpiCode, kpiUnits, JSON.stringify(kpis), priority, Number(max?.value || 0) + 1)];
         for (const part of parts) {
           statements.push(database.prepare(`
             INSERT INTO task_parts (id, task_id, title, scheduled_date, status, estimate_minutes, sort_order)
@@ -380,8 +415,9 @@ export async function POST(request: Request) {
       if (removed.some((part) => part.status === "completed")) return Response.json({ error: "Completed parts cannot be removed. Reopen them first." }, { status: 400 });
       const scheduledDate = cleanDate(payload.scheduledDate);
       const estimate = cleanMinutes(payload.estimateMinutes);
-      const kpiCode = payload.kpiCode && kpiCodes.has(payload.kpiCode) ? payload.kpiCode : null;
-      const kpiUnits = Math.max(1, Math.min(100, Number(payload.kpiUnits) || 1));
+      const kpis = cleanKpis(payload.kpis, payload.kpiCode, payload.kpiUnits);
+      const kpiCode = kpis[0]?.code || null;
+      const kpiUnits = kpis[0]?.units || 1;
       const priority = payload.priority && priorities.has(payload.priority) ? payload.priority : "medium";
       const notes = payload.notes?.trim() || "";
       const recurrence = task.recurrenceId ? null : recurrenceFromPayload(payload, {
@@ -391,12 +427,13 @@ export async function POST(request: Request) {
         estimateMinutes: estimate,
         kpiCode,
         kpiUnits,
+        kpis,
         priority,
       });
       if (recurrence && parts.length) return Response.json({ error: "Recurring tasks must be completed in one session. Remove the task split first." }, { status: 400 });
       const statements = [database.prepare(`
-        UPDATE tasks SET title = ?, notes = ?, kpi_code = ?, kpi_units = ?, priority = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
-      `).bind(title, notes, kpiCode, kpiUnits, priority, payload.id)];
+        UPDATE tasks SET title = ?, notes = ?, kpi_code = ?, kpi_units = ?, kpi_links = ?, priority = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
+      `).bind(title, notes, kpiCode, kpiUnits, JSON.stringify(kpis), priority, payload.id)];
       for (const part of removed) statements.push(database.prepare("DELETE FROM task_parts WHERE id = ? AND task_id = ?").bind(part.id, payload.id));
       for (const part of parts) {
         const exists = currentParts.some((current) => current.id === part.id);
@@ -519,7 +556,8 @@ export async function POST(request: Request) {
       const [taskResult, partResult] = await Promise.all([
         database.prepare(`
           SELECT id, title, status, estimate_minutes AS estimateMinutes, actual_minutes AS actualMinutes,
-            discrepancy_reason AS discrepancyReason, kpi_code AS kpiCode, kpi_units AS kpiUnits, priority
+            discrepancy_reason AS discrepancyReason, kpi_code AS kpiCode, kpi_units AS kpiUnits,
+            kpi_links AS kpiLinks, priority
           FROM tasks WHERE scheduled_date = ? AND NOT EXISTS (SELECT 1 FROM task_parts WHERE task_id = tasks.id)
           ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 2 END, sort_order, created_at
         `).bind(date).all<Record<string, unknown>>(),
@@ -527,15 +565,16 @@ export async function POST(request: Request) {
           SELECT p.id, p.task_id AS parentTaskId, t.title AS parentTitle, p.title AS partTitle,
             p.status, p.estimate_minutes AS estimateMinutes, p.actual_minutes AS actualMinutes,
             p.discrepancy_reason AS discrepancyReason, t.kpi_code AS kpiCode,
-            t.kpi_units AS kpiUnits, t.priority, p.sort_order AS partIndex,
+            t.kpi_units AS kpiUnits, t.kpi_links AS kpiLinks, t.priority, p.sort_order AS partIndex,
             (SELECT COUNT(*) FROM task_parts counted WHERE counted.task_id = p.task_id) AS partCount
           FROM task_parts p JOIN tasks t ON t.id = p.task_id WHERE p.scheduled_date = ?
           ORDER BY CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 2 END, t.sort_order, p.sort_order
         `).bind(date).all<Record<string, unknown>>(),
       ]);
-      const taskRows = (taskResult.results || []).map((row) => ({ ...row, kind: "task" }));
+      const taskRows = (taskResult.results || []).map((row) => ({ ...row, kpis: kpisFromRow(row), kind: "task" }));
       const partRows = (partResult.results || []).map((row) => ({
         ...row,
+        kpis: kpisFromRow(row),
         kind: "part",
         title: `${row.parentTitle} — ${row.partTitle}`,
         partIndex: Number(row.partIndex) + 1,
