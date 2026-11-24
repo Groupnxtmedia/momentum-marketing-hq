@@ -57,6 +57,21 @@ type Payload = {
 };
 type D1 = ReturnType<typeof getDashboardD1>;
 
+type HistoricalWork = {
+  id: string;
+  title: string;
+  notes: string;
+  actualMinutes: number;
+  estimateMinutes: number;
+  kpis: KpiLink[];
+  completedAt: string;
+};
+
+const estimateStopWords = new Set([
+  "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "into", "is", "it", "of", "on", "or", "our", "the", "this", "to", "with",
+  "add", "create", "do", "get", "make", "new", "task", "update", "work",
+]);
+
 function cleanDate(value: unknown) {
   return typeof value === "string" && datePattern.test(value) ? value : null;
 }
@@ -256,6 +271,174 @@ function sanitizeParts(parts: PartPayload[] | undefined) {
   }));
 }
 
+function plainText(value: string) {
+  return value
+    .replace("<!--momentum-rich-note-->", " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;|&#160;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0?39;|&apos;/gi, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function estimateTokens(value: string) {
+  const tokens = plainText(value).toLowerCase().match(/[a-z0-9]+/g) || [];
+  return new Set(tokens
+    .map((token) => token.length > 5 ? token.replace(/(ing|ed|es|s)$/i, "") : token)
+    .filter((token) => token.length >= 3 && !estimateStopWords.has(token)));
+}
+
+function tokenSimilarity(left: Set<string>, right: Set<string>) {
+  if (!left.size || !right.size) return 0;
+  let intersection = 0;
+  for (const token of left) if (right.has(token)) intersection += 1;
+  return intersection / Math.sqrt(left.size * right.size);
+}
+
+function kpiSimilarity(left: KpiLink[], right: KpiLink[]) {
+  if (!left.length || !right.length) return 0;
+  const leftCodes = new Set(left.map((link) => link.code));
+  const rightCodes = new Set(right.map((link) => link.code));
+  let intersection = 0;
+  for (const code of leftCodes) if (rightCodes.has(code)) intersection += 1;
+  return intersection / new Set([...leftCodes, ...rightCodes]).size;
+}
+
+function roundedPlanningMinutes(value: number) {
+  return Math.max(5, Math.min(1440, Math.round(value / 5) * 5));
+}
+
+function weightedPercentile(values: Array<{ value: number; weight: number }>, percentile: number) {
+  const ordered = [...values].sort((a, b) => a.value - b.value);
+  const totalWeight = ordered.reduce((sum, item) => sum + item.weight, 0);
+  const target = totalWeight * percentile;
+  let running = 0;
+  for (const item of ordered) {
+    running += item.weight;
+    if (running >= target) return item.value;
+  }
+  return ordered.at(-1)?.value || 30;
+}
+
+async function recommendEstimate(database: D1, payload: Payload) {
+  const title = payload.title?.trim() || "";
+  const notes = payload.notes?.trim() || "";
+  const requestedKpis = cleanKpis(payload.kpis, payload.kpiCode, payload.kpiUnits);
+  const result = await database.prepare(`
+    SELECT t.id, t.title, t.notes, t.actual_minutes AS actualMinutes,
+      t.estimate_minutes AS estimateMinutes, t.kpi_code AS kpiCode,
+      t.kpi_units AS kpiUnits, t.kpi_links AS kpiLinks,
+      COALESCE(t.completed_at, t.updated_at) AS completedAt
+    FROM tasks t
+    WHERE t.status = 'completed' AND t.actual_minutes IS NOT NULL AND t.actual_minutes > 0
+    UNION ALL
+    SELECT 'part:' || p.id AS id, t.title || ' — ' || p.title AS title, t.notes,
+      p.actual_minutes AS actualMinutes, p.estimate_minutes AS estimateMinutes,
+      t.kpi_code AS kpiCode, t.kpi_units AS kpiUnits, t.kpi_links AS kpiLinks,
+      COALESCE(p.completed_at, p.updated_at) AS completedAt
+    FROM task_parts p
+    JOIN tasks t ON t.id = p.task_id
+    WHERE p.status = 'completed' AND p.actual_minutes IS NOT NULL AND p.actual_minutes > 0
+      AND t.status != 'completed'
+    ORDER BY completedAt DESC
+    LIMIT 500
+  `).all<Record<string, unknown>>();
+
+  const history: HistoricalWork[] = (result.results || [])
+    .filter((row) => String(row.id) !== payload.id)
+    .map((row) => ({
+      id: String(row.id),
+      title: String(row.title || ""),
+      notes: String(row.notes || ""),
+      actualMinutes: Number(row.actualMinutes),
+      estimateMinutes: Math.max(1, Number(row.estimateMinutes) || 1),
+      kpis: kpisFromRow(row),
+      completedAt: String(row.completedAt || ""),
+    }));
+
+  if (!history.length) {
+    return { recommendation: null, message: "Complete and time a few tasks first so Momentum has actual work history to learn from." };
+  }
+
+  const queryTokens = estimateTokens(`${title} ${notes}`);
+  const normalizedTitle = plainText(title).toLowerCase();
+  const scored = history.map((item, index) => {
+    const descriptionScore = tokenSimilarity(queryTokens, estimateTokens(`${item.title} ${item.notes}`));
+    const selectedKpiScore = kpiSimilarity(requestedKpis, item.kpis);
+    const candidateTitle = plainText(item.title).toLowerCase();
+    const titleBonus = normalizedTitle.length >= 6 && candidateTitle.length >= 6 &&
+      (normalizedTitle.includes(candidateTitle) || candidateTitle.includes(normalizedTitle)) ? 0.16 : 0;
+    const score = Math.min(1, descriptionScore * 0.68 + selectedKpiScore * 0.32 + titleBonus);
+    return { item, index, score, descriptionScore, selectedKpiScore };
+  });
+
+  let basis: "description-kpi" | "description" | "kpi" | "overall" = "overall";
+  let matches = scored.filter((entry) => entry.score >= 0.12);
+  if (matches.length) {
+    const best = matches.reduce((current, entry) => entry.score > current.score ? entry : current, matches[0]);
+    basis = best.descriptionScore > 0 && best.selectedKpiScore > 0 ? "description-kpi" : best.descriptionScore > 0 ? "description" : "kpi";
+  }
+  if (matches.length < 3 && requestedKpis.length) {
+    const kpiMatches = scored.filter((entry) => entry.selectedKpiScore > 0);
+    if (kpiMatches.length >= matches.length) {
+      matches = kpiMatches;
+      basis = matches.some((entry) => entry.descriptionScore > 0) ? "description-kpi" : "kpi";
+    }
+  }
+  if (!matches.length) {
+    matches = scored;
+    basis = "overall";
+  }
+
+  const selected = matches
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, 20)
+    .map((entry) => ({
+      ...entry,
+      weight: Math.max(0.08, entry.score) * Math.max(0.55, 1 - entry.index / Math.max(1, history.length) * 0.45),
+    }));
+  const weightedActuals = selected.map((entry) => ({ value: entry.item.actualMinutes, weight: entry.weight }));
+  const recommendedMinutes = roundedPlanningMinutes(weightedPercentile(weightedActuals, 0.6));
+  let lowMinutes = roundedPlanningMinutes(weightedPercentile(weightedActuals, 0.25));
+  let highMinutes = roundedPlanningMinutes(weightedPercentile(weightedActuals, 0.75));
+  if (selected.length === 1) {
+    lowMinutes = roundedPlanningMinutes(recommendedMinutes * 0.85);
+    highMinutes = roundedPlanningMinutes(recommendedMinutes * 1.15);
+  }
+  lowMinutes = Math.min(lowMinutes, recommendedMinutes);
+  highMinutes = Math.max(highMinutes, recommendedMinutes);
+
+  const totalWeight = selected.reduce((sum, entry) => sum + entry.weight, 0);
+  const overrunRatio = selected.reduce((sum, entry) => {
+    const ratio = Math.max(-0.8, Math.min(3, (entry.item.actualMinutes - entry.item.estimateMinutes) / entry.item.estimateMinutes));
+    return sum + ratio * entry.weight;
+  }, 0) / Math.max(totalWeight, 0.01);
+  const averageScore = selected.reduce((sum, entry) => sum + entry.score, 0) / selected.length;
+  const confidence = selected.length >= 6 && averageScore >= 0.28 ? "high" : selected.length >= 3 && averageScore >= 0.14 ? "medium" : "low";
+  const basisLabel = basis === "description-kpi" ? "similar descriptions and KPI history"
+    : basis === "description" ? "similar task descriptions"
+    : basis === "kpi" ? "your selected KPI history"
+    : "your completed-task history";
+
+  return {
+    recommendation: {
+      recommendedMinutes,
+      lowMinutes,
+      highMinutes,
+      confidence,
+      sampleSize: selected.length,
+      historySize: history.length,
+      averageOverrunPercent: Math.round(overrunRatio * 100),
+      basis,
+      basisLabel,
+    },
+  };
+}
+
 async function refreshSplitTask(database: D1, taskId: string) {
   const result = await database.prepare(`
     SELECT scheduled_date AS scheduledDate, status, estimate_minutes AS estimateMinutes,
@@ -359,7 +542,9 @@ export async function POST(request: Request) {
     await ensureDashboardSchema();
     const database = getDashboardD1();
 
-    if (payload.action === "create_task") {
+    if (payload.action === "recommend_estimate") {
+      return Response.json(await recommendEstimate(database, payload), { headers: noStoreHeaders });
+    } else if (payload.action === "create_task") {
       const title = payload.title?.trim();
       if (!title) return Response.json({ error: "Give the task a title." }, { status: 400 });
       const parts = sanitizeParts(payload.parts);

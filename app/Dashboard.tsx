@@ -93,6 +93,18 @@ type TaskDraft = {
   }>;
 };
 
+type EstimateRecommendation = {
+  recommendedMinutes: number;
+  lowMinutes: number;
+  highMinutes: number;
+  confidence: "low" | "medium" | "high";
+  sampleSize: number;
+  historySize: number;
+  averageOverrunPercent: number;
+  basis: "description-kpi" | "description" | "kpi" | "overall";
+  basisLabel: string;
+};
+
 const KPI_DEFS = [
   { code: "CP", label: "Content Produced", short: "Produced", target: 13, tone: "coral" },
   { code: "PO", label: "Content Published", short: "Published", target: 4, tone: "violet" },
@@ -580,6 +592,9 @@ export default function Dashboard() {
   const [themeMode, setThemeMode] = useState<ThemeMode>("light");
   const [themeOverride, setThemeOverride] = useState<ThemeMode | null>(null);
   const [greeting, setGreeting] = useState("Welcome back");
+  const [estimateRecommendation, setEstimateRecommendation] = useState<EstimateRecommendation | null>(null);
+  const [estimateRecommendationMessage, setEstimateRecommendationMessage] = useState("");
+  const [recommendationLoading, setRecommendationLoading] = useState(false);
 
   const loadDashboard = useCallback(async () => {
     try {
@@ -629,6 +644,49 @@ export default function Dashboard() {
     const timer = window.setTimeout(() => setToast(""), 4200);
     return () => window.clearTimeout(timer);
   }, [toast]);
+  useEffect(() => {
+    if (!taskDraft || taskDraft.title.trim().length < 3) {
+      setEstimateRecommendation(null);
+      setEstimateRecommendationMessage("");
+      setRecommendationLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setRecommendationLoading(true);
+      try {
+        const response = await fetch("/api/dashboard", {
+          method: "POST",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            action: "recommend_estimate",
+            id: taskDraft.id,
+            title: taskDraft.title,
+            notes: taskDraft.notes,
+            kpis: taskDraft.kpis,
+          }),
+        });
+        const data = await response.json() as { recommendation?: EstimateRecommendation | null; message?: string; error?: string };
+        if (!response.ok) throw new Error(data.error || "Unable to calculate a recommendation");
+        setEstimateRecommendation(data.recommendation || null);
+        setEstimateRecommendationMessage(data.message || "");
+      } catch (error) {
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        setEstimateRecommendation(null);
+        setEstimateRecommendationMessage(error instanceof Error ? error.message : "Unable to calculate a recommendation");
+      } finally {
+        if (!controller.signal.aborted) setRecommendationLoading(false);
+      }
+    }, 650);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [taskDraft?.id, taskDraft?.title, taskDraft?.notes, taskDraft?.kpis]);
 
   const request = useCallback(async (payload: Record<string, unknown>, success: string, refresh = true) => {
     setSaving(true);
@@ -710,10 +768,14 @@ export default function Dashboard() {
   }
 
   function openNewTask(date: string | null = today) {
+    setEstimateRecommendation(null);
+    setEstimateRecommendationMessage("");
     setTaskDraft({ ...emptyDraft, scheduledDate: date || "", recurrenceDays: [], parts: [] });
   }
 
   function openEditTask(task: Task) {
+    setEstimateRecommendation(null);
+    setEstimateRecommendationMessage("");
     setTaskDraft({
       id: task.id,
       title: task.title,
@@ -805,6 +867,38 @@ export default function Dashboard() {
       ...taskDraft,
       kpis: taskDraft.kpis.map((link) => link.code === code ? { ...link, units: Math.max(1, Math.min(100, units || 1)) } : link),
     });
+  }
+
+  function useEstimateRecommendation() {
+    if (!taskDraft || !estimateRecommendation) return;
+    const target = estimateRecommendation.recommendedMinutes;
+    if (!taskDraft.parts.length) {
+      setTaskDraft({ ...taskDraft, estimateMinutes: target });
+      setToast(`Estimate updated to ${formatMinutes(target)} from your actual work history.`);
+      return;
+    }
+
+    const completedMinutes = taskDraft.parts.reduce((sum, part) => part.status === "completed" ? sum + (part.actualMinutes || part.estimateMinutes) : sum, 0);
+    const unfinished = taskDraft.parts.map((part, index) => ({ part, index })).filter(({ part }) => part.status !== "completed");
+    if (!unfinished.length) return;
+    const currentUnfinishedMinutes = unfinished.reduce((sum, { part }) => sum + Math.max(1, part.estimateMinutes), 0);
+    let remainingTarget = Math.max(unfinished.length * 5, target - completedMinutes);
+    const allocations = new Map<number, number>();
+    unfinished.forEach(({ part, index }, unfinishedIndex) => {
+      const isLast = unfinishedIndex === unfinished.length - 1;
+      const allocation = isLast
+        ? remainingTarget
+        : Math.max(5, Math.round((target - completedMinutes) * Math.max(1, part.estimateMinutes) / currentUnfinishedMinutes / 5) * 5);
+      const safeAllocation = Math.max(1, Math.min(1440, allocation));
+      allocations.set(index, safeAllocation);
+      remainingTarget = Math.max(1, remainingTarget - safeAllocation);
+    });
+    setTaskDraft({
+      ...taskDraft,
+      estimateMinutes: target,
+      parts: taskDraft.parts.map((part, index) => allocations.has(index) ? { ...part, estimateMinutes: allocations.get(index)! } : part),
+    });
+    setToast(`Recommended total distributed across the unfinished parts.`);
   }
 
   async function saveTask(event: FormEvent<HTMLFormElement>) {
@@ -1013,6 +1107,14 @@ export default function Dashboard() {
             <div className="kpi-selector-heading"><div><span className="eyebrow">KPI CONTRIBUTIONS</span><strong id="kpi-selector-title">Select every outcome this task supports</strong></div><small>{taskDraft.kpis.length}/10 selected</small></div>
             <div className="kpi-choice-grid">{KPI_DEFS.map((kpi) => { const selected = taskDraft.kpis.some((link) => link.code === kpi.code); return <button type="button" key={kpi.code} className={selected ? "is-selected" : ""} aria-pressed={selected} onClick={() => toggleDraftKpi(kpi.code)}><span className={`kpi-code ${kpi.tone}`}>{kpi.code}</span><span>{kpi.label}</span><i>{selected ? "✓" : "+"}</i></button>; })}</div>
             {!!taskDraft.kpis.length && <div className="kpi-units-list"><span className="kpi-units-heading">Units credited when complete</span>{taskDraft.kpis.map((link) => { const definition = KPI_DEFS.find((item) => item.code === link.code); return <label key={link.code}><span className={`kpi-code ${definition?.tone || "green"}`}>{link.code}</span><span>{definition?.label || link.code}</span><input type="number" min="1" max="100" aria-label={`${definition?.label || link.code} units`} value={link.units} onChange={(event) => updateDraftKpiUnits(link.code, Number(event.target.value))} /></label>; })}</div>}
+          </section>
+          <section className={`estimate-recommendation ${estimateRecommendation ? `confidence-${estimateRecommendation.confidence}` : ""}`} aria-live="polite">
+            <div className="estimate-recommendation-heading"><span className="estimate-spark">✦</span><div><span className="eyebrow">ACTUAL-TIME RECOMMENDATION</span><strong>Plan from what the work really took</strong></div>{estimateRecommendation && <b>{estimateRecommendation.confidence} confidence</b>}</div>
+            {recommendationLoading ? <div className="recommendation-loading"><i /><span>Comparing this task with your completed work…</span></div> : estimateRecommendation ? <>
+              <div className="recommendation-value"><div><strong>{formatMinutes(estimateRecommendation.recommendedMinutes)}</strong><span>recommended total</span></div><p>Typical range <b>{formatMinutes(estimateRecommendation.lowMinutes)}–{formatMinutes(estimateRecommendation.highMinutes)}</b></p></div>
+              <p className="recommendation-evidence">Based on the {estimateRecommendation.sampleSize} most relevant of {estimateRecommendation.historySize} completed work records, matched by {estimateRecommendation.basisLabel}.{estimateRecommendation.averageOverrunPercent > 4 ? ` Similar work ran ${estimateRecommendation.averageOverrunPercent}% over your original estimates on average.` : estimateRecommendation.averageOverrunPercent < -4 ? ` Similar work finished ${Math.abs(estimateRecommendation.averageOverrunPercent)}% under your original estimates on average.` : " Your estimates and actuals were close across these matches."}</p>
+              <button type="button" onClick={useEstimateRecommendation}>Use {formatMinutes(estimateRecommendation.recommendedMinutes)}</button>
+            </> : <p className="recommendation-empty">{estimateRecommendationMessage || (taskDraft.title.trim().length < 3 ? "Add a task name to compare it with your history." : "Select KPIs or add more detail for a stronger match.")}</p>}
           </section>
           <div className="modal-actions">{taskDraft.id && <button type="button" className="danger-link" disabled={saving} onClick={() => void deleteTask()}>Delete task</button>}<button type="button" className="ghost-button" onClick={() => setTaskDraft(null)}>Cancel</button><button className="primary" disabled={saving || (taskDraft.recurrenceCadence === "custom" && !taskDraft.recurrenceDays.length)}>{saving ? "Saving…" : "Save task"}</button></div>
         </form>
